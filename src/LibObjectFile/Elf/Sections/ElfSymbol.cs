@@ -35,7 +35,14 @@ public record struct ElfSymbol
     /// <summary>
     /// Gets or sets the visibility of this symbol (e.g <see cref="ElfSymbolVisibility.Hidden"/>)
     /// </summary>
-    public ElfSymbolVisibility Visibility { get; set; }
+    public ElfSymbolVisibility Visibility
+    {
+        readonly get => (ElfSymbolVisibility)(RawOther & 3);
+        set => RawOther = (byte)((RawOther & ~3) | ((byte)value & 3));
+    }
+
+    /// <summary>The complete <c>st_other</c> byte, including visibility and processor-specific attributes.</summary>
+    public byte RawOther { get; set; }
 
     /// <summary>
     /// Gets or sets the associated section to this symbol.
@@ -49,6 +56,6 @@ public record struct ElfSymbol
 
     public bool IsEmpty
     {
-        get => Value == 0 && Size == 0 && Type == ElfSymbolType.NoType && Bind == (ElfSymbolBind)0 && Visibility == (ElfSymbolVisibility)0 && SectionLink.IsEmpty && Name.IsEmpty;
+        get => Value == 0 && Size == 0 && Type == ElfSymbolType.NoType && Bind == (ElfSymbolBind)0 && RawOther == 0 && SectionLink.IsEmpty && Name.IsEmpty;
     }
 }

@@ -80,7 +80,7 @@ public sealed class ElfSymbolTable : ElfSection
             var st_info = sym.st_info;
             entry.Type = (ElfSymbolType) (st_info & 0xF);
             entry.Bind = (ElfSymbolBind)(st_info >> 4);
-            entry.Visibility = (ElfSymbolVisibility) sym.st_other;
+            entry.RawOther = sym.st_other;
             entry.SectionLink = new ElfSectionLink(reader.Decode(sym.st_shndx));
             entry = ref Unsafe.Add(ref entry, 1);
         }
@@ -102,7 +102,7 @@ public sealed class ElfSymbolTable : ElfSection
             var st_info = sym.st_info;
             entry.Type = (ElfSymbolType)(st_info & 0xF);
             entry.Bind = (ElfSymbolBind)(st_info >> 4);
-            entry.Visibility = (ElfSymbolVisibility)sym.st_other;
+            entry.RawOther = sym.st_other;
             entry.SectionLink = new ElfSectionLink(reader.Decode(sym.st_shndx));
             entry = ref Unsafe.Add(ref entry, 1);
         }
@@ -124,7 +124,7 @@ public sealed class ElfSymbolTable : ElfSection
             writer.Encode(out sym.st_value, (uint)entry.Value);
             writer.Encode(out sym.st_size, (uint)entry.Size);
             sym.st_info = (byte)(((byte) entry.Bind << 4) | (byte) entry.Type);
-            sym.st_other = (byte) ((byte) entry.Visibility & 3);
+            sym.st_other = entry.RawOther;
             var sectionIndex = entry.SectionLink.GetIndex();
             writer.Encode(out sym.st_shndx, sectionIndex < ElfNative.SHN_LORESERVE || entry.SectionLink.IsSpecial ? (ElfNative.Elf32_Half)sectionIndex : (ElfNative.Elf32_Half)ElfNative.SHN_XINDEX);
 
@@ -148,7 +148,7 @@ public sealed class ElfSymbolTable : ElfSection
             writer.Encode(out sym.st_value, entry.Value);
             writer.Encode(out sym.st_size, entry.Size);
             sym.st_info = (byte)(((byte)entry.Bind << 4) | (byte)entry.Type);
-            sym.st_other = (byte)((byte)entry.Visibility & 3);
+            sym.st_other = entry.RawOther;
             var sectionIndex = entry.SectionLink.GetIndex();
             writer.Encode(out sym.st_shndx, sectionIndex < ElfNative.SHN_LORESERVE || entry.SectionLink.IsSpecial ? (ElfNative.Elf64_Half)sectionIndex : (ElfNative.Elf64_Half)ElfNative.SHN_XINDEX);
 
@@ -159,25 +159,32 @@ public sealed class ElfSymbolTable : ElfSection
     protected override void AfterRead(ElfReader reader)
     {
         // Verify that the link is safe and configured as expected
-        Link.TryGetSectionSafe<ElfStringTable>(nameof(ElfSymbolTable), nameof(Link), this, reader.Diagnostics, out var stringTable, ElfSectionType.StringTable);
+        if (!Link.TryGetSectionSafe<ElfStringTable>(nameof(ElfSymbolTable), nameof(Link), this, reader.Diagnostics, out var stringTable, ElfSectionType.StringTable)) return;
 
         var entries = CollectionsMarshal.AsSpan(Entries);
+        if (entries.IsEmpty || !entries[0].IsEmpty)
+        {
+            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidFirstSymbolEntryNonNull, $"Symbol table {SectionIndex} must start with an undefined null symbol.");
+            return;
+        }
+
+        // sh_info is the index of the first non-local symbol, or the symbol count.
+        int firstNonLocal = Info.GetIndex();
         for (int i = 0; i < entries.Length; i++)
         {
             ref var entry = ref entries[i];
-
-            if (stringTable != null)
+            if (firstNonLocal > entries.Length || (entry.Bind == ElfSymbolBind.Local) != (i < firstNonLocal))
             {
-                if (stringTable.TryResolve(entry.Name, out var newEntry))
-                {
-                    entry.Name = newEntry;
-                }
-                else
-                {
-                    reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSymbolEntryNameIndex, $"Invalid name index [{entry.Name.Index}] for symbol [{i}] in section [{this}]");
-                    return;
-                }
+                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSymbolEntryLocalPosition, $"Symbol {i} in table {SectionIndex} is inconsistent with sh_info {firstNonLocal}.");
+                return;
             }
+
+            if (!stringTable.TryResolve(entry.Name, out var newEntry))
+            {
+                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSymbolEntryNameIndex, $"Invalid name index [{entry.Name.Index}] for symbol [{i}] in section [{this}]");
+                return;
+            }
+            entry.Name = newEntry;
 
             if (entry.SectionLink.SpecialIndex == ElfNative.SHN_XINDEX)
             {
@@ -205,16 +212,16 @@ public sealed class ElfSymbolTable : ElfSection
     {
         var diagnostics = context.Diagnostics;
 
-        bool needsSectionHeaderIndices = false;
+        if (Entries.Count == 0 || !Entries[0].IsEmpty)
+        {
+            diagnostics.Error(DiagnosticId.ELF_ERR_InvalidFirstSymbolEntryNonNull, $"Symbol table {SectionIndex} must start with an undefined null symbol.");
+            return;
+        }
 
+        bool needsSectionHeaderIndices = false;
         for (int i = 0; i < Entries.Count; i++)
         {
             var entry = Entries[i];
-
-            if (i == 0 && !entry.IsEmpty)
-            {
-                diagnostics.Error(DiagnosticId.ELF_ERR_InvalidFirstSymbolEntryNonNull, $"Invalid entry #{i} in the {nameof(ElfSymbolTable)} section [{Index}]. The first entry must be null/undefined");
-            }
 
             if (entry.SectionLink.Section != null)
             {

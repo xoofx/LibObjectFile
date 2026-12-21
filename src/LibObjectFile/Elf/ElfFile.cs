@@ -419,6 +419,9 @@ public sealed partial class ElfFile : ElfObject, IEnumerable<ElfContent>
             diagnostics.Error(DiagnosticId.ELF_ERR_MissingSectionHeaderTableSection, $"Missing {nameof(ElfSectionHeaderTable)} for writing sections from this object file");
         }
 
+        Layout.ProgramHeaderCount = (uint)Segments.Count;
+        Layout.SectionHeaderCount = (uint)Sections.Count;
+        Layout.SectionStringTableIndex = (uint)(SectionHeaderStringTable?.SectionIndex ?? 0);
         Layout.TotalSize = offset;
         Size = offset;
     }

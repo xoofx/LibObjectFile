@@ -123,20 +123,19 @@ partial class ElfFile
             if (section is ElfNullSection) continue;
 
             // Resolve the name of the section
-            if (SectionHeaderStringTable != null && SectionHeaderStringTable.TryGetString(section.Name.Index, out var sectionName))
+            if (section.Name.Index != 0)
             {
+                if (SectionHeaderStringTable is null)
+                {
+                    reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidStringIndexMissingStringHeaderTable, $"Section {i} uses name index {section.Name.Index} without a section name table.");
+                    return;
+                }
+                if (!SectionHeaderStringTable.TryGetString(section.Name.Index, out var sectionName))
+                {
+                    reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidStringIndex, $"Invalid name index {section.Name.Index} for section {i}.");
+                    return;
+                }
                 section.Name = new(sectionName, section.Name.Index);
-            }
-            else
-            {
-                if (SectionHeaderStringTable == null)
-                {
-                    reader.Diagnostics.Warning(DiagnosticId.ELF_ERR_InvalidStringIndexMissingStringHeaderTable, $"Unable to resolve string index [{section.Name.Index}] for section [{section.Index}] as section header string table does not exist");
-                }
-                else
-                {
-                    reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidStringIndex, $"Unable to resolve string index [{section.Name.Index}] for section [{section.Index}] from section header string table");
-                }
             }
 
             // Connect section Link instance

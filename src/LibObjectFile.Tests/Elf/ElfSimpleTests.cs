@@ -632,7 +632,10 @@ public class ElfSimpleTests : ElfTestBase
         Assert.IsTrue(diagnostics.HasErrors);
         Assert.AreEqual(DiagnosticId.ELF_ERR_MissingSectionHeaderIndices, diagnostics.Messages[0].Id);
 
-        elf.Add(new ElfSymbolTableSectionHeaderIndices { Link = symbolTable });
+        // Trailing undefined symbols still require corresponding zero words in SHT_SYMTAB_SHNDX.
+        symbolTable.Entries.Add(new ElfSymbol { Name = "external", Bind = ElfSymbolBind.Global });
+        var indices = new ElfSymbolTableSectionHeaderIndices { Link = symbolTable };
+        elf.Add(indices);
         diagnostics = elf.Verify();
         Assert.IsFalse(diagnostics.HasErrors);
 
@@ -640,6 +643,9 @@ public class ElfSimpleTests : ElfTestBase
 
         using var stream = new MemoryStream();
         elf.Write(stream);
+        Assert.AreEqual((ulong)symbolTable.Entries.Count * sizeof(uint), indices.Size);
+        Assert.AreEqual((uint)visibleSectionCount, elf.Layout.SectionHeaderCount);
+        Assert.AreEqual((uint)elf.SectionHeaderStringTable!.SectionIndex, elf.Layout.SectionStringTableIndex);
         stream.Position = 0;
         elf = ElfFile.Read(stream);
 

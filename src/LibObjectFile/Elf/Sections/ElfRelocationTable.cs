@@ -226,6 +226,7 @@ public sealed class ElfRelocationTable : ElfSection
         }
 
         var name = Name.Value;
+        if (string.IsNullOrEmpty(name)) return;
 
         var defaultName = GetDefaultName(Type);
 

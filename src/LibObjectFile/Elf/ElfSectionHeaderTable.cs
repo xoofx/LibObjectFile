@@ -177,7 +177,7 @@ public sealed partial class ElfSectionHeaderTable : ElfContentData
         var section = CreateElfSection(reader, sectionIndex, sectionType);
 
         section.Name = new ElfString(reader.Decode(rawSection.sh_name));
-        section.Flags = (ElfSectionFlags)reader.Decode(rawSection.sh_flags);
+        section.RawFlags = reader.Decode(rawSection.sh_flags);
         section.VirtualAddress = reader.Decode(rawSection.sh_addr);
         section.Position = reader.Decode(rawSection.sh_offset);
         section.VirtualAddressAlignment = reader.Decode(rawSection.sh_addralign);
@@ -222,7 +222,7 @@ public sealed partial class ElfSectionHeaderTable : ElfContentData
         var section = CreateElfSection(reader, sectionIndex, sectionType);
 
         section.Name = new ElfString(reader.Decode(rawSection.sh_name));
-        section.Flags = (ElfSectionFlags)reader.Decode(rawSection.sh_flags);
+        section.RawFlags = reader.Decode(rawSection.sh_flags);
         section.VirtualAddress = reader.Decode(rawSection.sh_addr);
         section.Position = reader.Decode(rawSection.sh_offset);
         section.VirtualAddressAlignment = reader.Decode(rawSection.sh_addralign);
@@ -239,7 +239,7 @@ public sealed partial class ElfSectionHeaderTable : ElfContentData
         ref var rawSection = ref MemoryMarshal.AsRef<ElfNative.Elf64_Shdr>(buffer);
         writer.Encode(out rawSection.sh_name, section.Name.Index);
         writer.Encode(out rawSection.sh_type, (uint)section.Type);
-        writer.Encode(out rawSection.sh_flags, (uint)section.Flags);
+        writer.Encode(out rawSection.sh_flags, section.RawFlags);
         // sh_addr/sh_offset/sh_size/sh_addralign/sh_entsize are 64-bit in Elf64_Shdr. Casting to
         // uint here truncated any value >= 4 GiB (high load addresses, large NOBITS sections).
         writer.Encode(out rawSection.sh_addr, section.VirtualAddress);

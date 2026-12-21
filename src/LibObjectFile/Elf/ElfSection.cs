@@ -32,7 +32,14 @@ public abstract class ElfSection : ElfContent
     /// <summary>
     /// Gets or sets the <see cref="ElfSectionFlags"/> of this section.
     /// </summary>
-    public ElfSectionFlags Flags { get; set; }
+    public ElfSectionFlags Flags
+    {
+        get => (ElfSectionFlags)RawFlags;
+        set => RawFlags = (RawFlags & ~(ulong)uint.MaxValue) | (uint)value;
+    }
+
+    /// <summary>The full <c>sh_flags</c> field, including upper bits not represented by <see cref="ElfSectionFlags"/> in ELF64.</summary>
+    public ulong RawFlags { get; set; }
 
     /// <summary>
     /// Gets or sets the name of this section.

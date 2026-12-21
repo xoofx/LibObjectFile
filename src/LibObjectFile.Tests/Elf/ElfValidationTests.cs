@@ -348,6 +348,109 @@ public class ElfValidationTests : ElfTestBase
     }
 
     [TestMethod]
+    [DataRow(ElfArch.I386, ElfEncoding.Lsb)]
+    [DataRow(ElfArch.I386, ElfEncoding.Msb)]
+    [DataRow(ElfArch.X86_64, ElfEncoding.Lsb)]
+    [DataRow(ElfArch.X86_64, ElfEncoding.Msb)]
+    public void SymbolVisibilityPreservesProcessorBits(ElfArch arch, ElfEncoding encoding)
+    {
+        var elf = new ElfFile(arch) { Encoding = encoding };
+        var strings = new ElfStringTable();
+        var symbols = new ElfSymbolTable(false) { Link = strings };
+        symbols.Entries.Add(new ElfSymbol { Name = "test", Bind = ElfSymbolBind.Global });
+        elf.Add(strings);
+        elf.Add(symbols);
+        elf.Add(new ElfSectionHeaderStringTable());
+        elf.Add(new ElfSectionHeaderTable());
+        using var output = new MemoryStream();
+        elf.Write(output);
+        var bytes = output.ToArray();
+        // st_other as emitted by llvm-mc for .variant_pcs and .variant_cc.
+        int other = (int)symbols.Position + (arch == ElfArch.I386 ? 16 + 13 : 24 + 5);
+        bytes[other] = 0x80;
+        var copy = ElfFile.Read(bytes);
+        var table = copy.Sections.OfType<ElfSymbolTable>().Single();
+        var symbol = table.Entries[1];
+        Assert.AreEqual(ElfSymbolVisibility.Default, symbol.Visibility);
+        output.SetLength(0);
+        copy.Write(output);
+        ByteArrayAssert.AreEqual(bytes, output.ToArray());
+
+        symbol.Visibility = ElfSymbolVisibility.Hidden;
+        table.Entries[1] = symbol;
+        output.SetLength(0);
+        copy.Write(output);
+        bytes[other] = 0x82;
+        ByteArrayAssert.AreEqual(bytes, output.ToArray());
+    }
+
+    [TestMethod]
+    public void PreservesFullWidthSectionFlags()
+    {
+        var bytes = Sample();
+        bytes[DynSym + 15] = 0x81;
+        var elf = ElfFile.Read(bytes);
+        elf.Sections[6].Flags |= ElfSectionFlags.Write;
+        using var output = new MemoryStream();
+        elf.Write(output);
+        bytes[DynSym + 8] |= 1;
+        ByteArrayAssert.AreEqual(bytes, output.ToArray());
+    }
+
+    [TestMethod]
+    public void SectionsWithoutANameTableRoundTrip()
+    {
+        var bytes = Sample();
+        bytes.AsSpan(62, 2).Clear();
+        for (int i = SectionHeaders; i < bytes.Length; i += 64) bytes.AsSpan(i, 4).Clear();
+        Assert.IsTrue(ElfFile.TryRead(bytes, out var elf, out var diagnostics));
+        Assert.IsNull(elf.SectionHeaderStringTable);
+        Assert.IsFalse(diagnostics!.Messages.Any(d => d.Id == DiagnosticId.ELF_ERR_InvalidStringIndexMissingStringHeaderTable));
+        using var output = new MemoryStream();
+        elf.Write(output);
+        ByteArrayAssert.AreEqual(bytes, output.ToArray());
+
+        bytes[DynSym] = 1;
+        Reject(bytes);
+    }
+
+    [TestMethod]
+    [DataRow(0x3d8, 1)] // STN_UNDEF must be empty
+    [DataRow(0x3d8 + 5, 128)]
+    [DataRow(0x3d8 + 24 + 4, 2)] // local after first nonlocal index
+    [DataRow(DynSym + 44, 2)] // sh_info includes a global symbol
+    [DataRow(DynSym + 44, 8)] // sh_info exceeds symbol count
+    public void InvalidSymbolTable(int offset, int value)
+    {
+        var bytes = Sample();
+        bytes[offset] = (byte)value;
+        Reject(bytes);
+        Assert.IsFalse(ElfFile.TryRead(bytes, out _, out _, new ElfReaderOptions { ReadMode = ElfReadMode.MetadataAndDynamicSymbols }));
+    }
+
+    [TestMethod]
+    public void ExtendedIndicesHaveOneWordPerSymbol()
+    {
+        var bytes = Sample();
+        // Reuse .comment's storage for a seven-word SHT_SYMTAB_SHNDX, all SHN_UNDEF.
+        var header = bytes.AsSpan(SectionHeaders + 27 * 64, 64);
+        header[4] = (byte)ElfSectionType.SymbolTableSectionHeaderIndices;
+        header[8] = 0;
+        header[32] = 7 * 4;
+        header[40] = 6;
+        header[48] = header[56] = 4;
+        bytes.AsSpan(0x3010, 7 * 4).Clear();
+        var elf = ElfFile.Read(bytes);
+        using var output = new MemoryStream();
+        elf.Write(output);
+        ByteArrayAssert.AreEqual(bytes, output.ToArray());
+        header[32] = 6 * 4;
+        Reject(bytes);
+        header[32] = 8 * 4;
+        Reject(bytes);
+    }
+
+    [TestMethod]
     public void OnePastLastRelocationSymbol()
     {
         var elf = LoadElf("helloworld");

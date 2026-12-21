@@ -38,10 +38,12 @@ public sealed class ElfSymbolTableSectionHeaderIndices : ElfSection
 
     public override void Write(ElfWriter writer)
     {
-        // Write all entries
-        for (int i = 0; i < _entries.Count; i++)
+        // Use the final header order, not the indices before layout sorted the sections.
+        if (Link.Section is not ElfSymbolTable symbolTable) return;
+        foreach (ref readonly var symbol in CollectionsMarshal.AsSpan(symbolTable.Entries))
         {
-            writer.WriteU32(_entries[i]);
+            var section = symbol.SectionLink.Section;
+            writer.WriteU32(section is { SectionIndex: >= (int)ElfNative.SHN_LORESERVE } ? (uint)section.SectionIndex : 0);
         }
     }
 
@@ -56,16 +58,16 @@ public sealed class ElfSymbolTableSectionHeaderIndices : ElfSection
         }
 
         var symbolEntries = CollectionsMarshal.AsSpan(symbolTable.Entries);
-        if (_entries.Count > symbolEntries.Length)
+        if (_entries.Count != symbolEntries.Length)
         {
-            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSectionEntrySize, "Section header indices outnumber the linked symbols.");
+            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSectionEntrySize, $"Expected one section index per symbol ({symbolEntries.Length}), found {_entries.Count}.");
             return;
         }
         for (int i = 0; i < _entries.Count; i++)
         {
             var entry = _entries[i];
             if (entry >= reader.File.Sections.Count ||
-                (entry != 0 && symbolEntries[i].SectionLink.SpecialIndex != ElfNative.SHN_XINDEX))
+                (entry != 0 && (entry < ElfNative.SHN_LORESERVE || symbolEntries[i].SectionLink.SpecialIndex != ElfNative.SHN_XINDEX)))
             {
                 reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidResolvedLink, $"Invalid extended section index {entry} for symbol {i}.");
                 return;
@@ -91,47 +93,14 @@ public sealed class ElfSymbolTableSectionHeaderIndices : ElfSection
         // Verify that the link is safe and configured as expected
         Link.TryGetSectionSafe<ElfSymbolTable>(nameof(ElfSymbolTableSectionHeaderIndices), nameof(Link), this, context.Diagnostics, out var symbolTable, ElfSectionType.SymbolTable, ElfSectionType.DynamicLinkerSymbolTable);
 
-        int numberOfEntries = 0;
-
-        if (symbolTable is not null)
-        {
-            for (int i = 0; i < symbolTable.Entries.Count; i++)
-            {
-                var section = symbolTable.Entries[i].SectionLink.Section;
-                if (section is { SectionIndex: >= (int)ElfNative.SHN_LORESERVE })
-                {
-                    numberOfEntries = i + 1;
-                }
-            }
-        }
-
-        _entries.Capacity = numberOfEntries;
-        _entries.Clear();
-
-        if (symbolTable is not null)
-        {
-            for (int i = 0; i < numberOfEntries; i++)
-            {
-                var section = symbolTable.Entries[i].SectionLink.Section;
-                if (section is { SectionIndex: >= (int)ElfNative.SHN_LORESERVE })
-                {
-                    _entries.Add((uint)section.SectionIndex);
-                }
-                else
-                {
-                    _entries.Add(0);
-                }
-            }
-        }
-
-        Size = Parent == null || Parent.FileClass == ElfFileClass.None ? 0 : (ulong)numberOfEntries * sizeof(uint);
+        Size = (ulong)(symbolTable?.Entries.Count ?? 0) * sizeof(uint);
     }
 
     internal override void InitializeEntrySizeFromRead(DiagnosticBag diagnostics, ulong entrySize, bool is32)
     {
         if (entrySize != sizeof(uint))
         {
-            diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSectionEntrySize, $"Invalid entry size `{entrySize}` for section [{this}]. The entry size must be at least `{sizeof(uint)}`");
+            diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSectionEntrySize, $"Invalid entry size `{entrySize}` for section [{this}]. The entry size must be exactly `{sizeof(uint)}`");
             return;
         }
 

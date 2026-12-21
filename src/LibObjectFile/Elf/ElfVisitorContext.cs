@@ -15,6 +15,7 @@ public class ElfVisitorContext : VisitorContextBase<ElfFile>
 
     public ElfString ResolveName(ElfString name)
     {
+        if (name.IsEmpty) return name;
         var stringTable = File.SectionHeaderStringTable;
         if (stringTable is null)
         {

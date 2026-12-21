@@ -25,7 +25,7 @@ This class is the equivalent of the ELF Header and contains also sections and se
 ElfFile elf = ElfFile.Read(inputStream);
 ``` 
 
-Use `ElfFile.TryRead(inputStream, out var elf, out var diagnostics)` to check the result without throwing an `ObjectFileException`. Discard any partial result on failure. The reader checks identification and version fields, file-backed ranges, table strides, links and note sizes before using them. It handles extended section counts, `SHN_XINDEX` and `PN_XNUM` via section zero. Nonempty string tables must start and end with NUL; `ElfStringTable.TryGetString` never reads beyond the table. A successful read does not guarantee that the image is executable.
+Use `ElfFile.TryRead(inputStream, out var elf, out var diagnostics)` to check the result without throwing an `ObjectFileException`. Discard any partial result on failure. The reader checks identification and version fields, file-backed ranges, table strides, links and note sizes before using them. It handles extended header counts and name-table indices via section zero. For symbol tables it validates the null symbol, local-symbol boundary and one-to-one mapping between symbols and `SHT_SYMTAB_SHNDX` entries. `ElfSymbol.RawOther` retains processor-specific attributes when editing `Visibility`, and `ElfSection.RawFlags` exposes the full ELF64 flag word. Nonempty string tables must start and end with NUL; `ElfStringTable.TryGetString` never reads beyond the table. A successful read does not guarantee that the image is executable.
 
 ### ELF loader metadata
 
@@ -143,9 +143,7 @@ The `Print` is trying to follow `readelf` from as compiled on `Ubuntu 18.04`. It
 
 #### Section Header String Table
 
-When sections are added to an `ElfFile.Sections`, it is required to store their names in a Section Header String Table (`.shstrtab`)
-
-In that case, you need to add explicitly an `ElfSectionHeaderStringTable` to the sections:
+Unnamed sections (`sh_name = 0`) do not need a section name table. For named sections, explicitly add an `ElfSectionHeaderStringTable` (`.shstrtab`):
 
 ```C#
 // Always required if sections are added
