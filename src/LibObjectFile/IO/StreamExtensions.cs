@@ -2,15 +2,13 @@
 // This file is licensed under the BSD-Clause 2 license.
 // See the license.txt file in the project root for more information.
 
-using LibObjectFile.Diagnostics;
 using System;
 using System.Buffers;
 using System.Buffers.Binary;
-using System.Diagnostics.CodeAnalysis;
 using System.IO;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using LibObjectFile.Diagnostics;
 
 namespace LibObjectFile.IO;
 
@@ -60,12 +58,17 @@ public static class StreamExtensions
     }
 
     /// <summary>
-    /// Reads a null terminated UTF8 string from the stream.
+    /// Reads a UTF-8 string up to the first NUL or the end of the stream.
     /// </summary>
-    /// <returns><c>true</c> if the string was successfully read from the stream, false otherwise</returns>
     public static string ReadStringUTF8NullTerminated(this Stream stream)
     {
-        var buffer = ArrayPool<byte>.Shared.Rent((int)128);
+        TryReadStringUTF8NullTerminated(stream, out var text, requireTerminator: false);
+        return text;
+    }
+
+    internal static bool TryReadStringUTF8NullTerminated(this Stream stream, out string text, bool requireTerminator = true)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(128);
         int textLength = 0;
         try
         {
@@ -73,8 +76,13 @@ public static class StreamExtensions
             {
                 var span = new Span<byte>(buffer, textLength, buffer.Length - textLength);
                 int read = stream.Read(span);
-                if (read <= 0)
+                if (read == 0)
                 {
+                    if (requireTerminator)
+                    {
+                        text = string.Empty;
+                        return false;
+                    }
                     break;
                 }
 
@@ -88,14 +96,16 @@ public static class StreamExtensions
                     break;
                 }
                 textLength += read;
+                if (textLength < buffer.Length) continue;
 
-                var newBuffer = ArrayPool<byte>.Shared.Rent(buffer.Length + 128);
+                var newBuffer = ArrayPool<byte>.Shared.Rent(checked(buffer.Length + 1));
                 Array.Copy(buffer, 0, newBuffer, 0, textLength);
                 ArrayPool<byte>.Shared.Return(buffer);
                 buffer = newBuffer;
             }
 
-            return Encoding.UTF8.GetString(buffer, 0, textLength);
+            text = Encoding.UTF8.GetString(buffer, 0, textLength);
+            return true;
         }
         finally
         {
@@ -104,27 +114,23 @@ public static class StreamExtensions
     }
 
     /// <summary>
-    /// Reads a null terminated UTF8 string from the stream.
+    /// Reads a fixed-length UTF-8 string, removing a trailing NUL if present.
     /// </summary>
-    /// <param name="byteLength">The number of bytes to read including the null</param>
-    /// <returns>A string</returns>
+    /// <param name="byteLength">The number of bytes to read, including any trailing NUL.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The length exceeds <see cref="Array.MaxLength"/>.</exception>
+    /// <exception cref="EndOfStreamException">The stream ends before the specified length.</exception>
     public static string ReadStringUTF8NullTerminated(this Stream stream, uint byteLength)
     {
         if (byteLength == 0) return string.Empty;
 
-        var buffer = ArrayPool<byte>.Shared.Rent((int)byteLength);
+        if (byteLength > Array.MaxLength) throw new ArgumentOutOfRangeException(nameof(byteLength));
+        var length = (int)byteLength;
+        var buffer = ArrayPool<byte>.Shared.Rent(length);
         try
         {
-            var dataLength = stream.Read(buffer, 0, (int)byteLength);
-            if (dataLength < 0) throw new EndOfStreamException("Unexpected end of stream while trying to read data");
-
-            var byteReadLength = (uint)dataLength;
-            if (byteReadLength != byteLength) throw new EndOfStreamException($"Not enough data read {byteReadLength} bytes while expecting to read {byteLength} bytes");
-
-            var isNullTerminated = buffer[byteReadLength - 1] == 0;
-
-            var text = Encoding.UTF8.GetString(buffer, 0, (int)(isNullTerminated ? byteReadLength - 1 : byteReadLength));
-            return text;
+            stream.ReadExactly(buffer, 0, length);
+            if (buffer[length - 1] == 0) length--;
+            return Encoding.UTF8.GetString(buffer, 0, length);
         }
         finally
         {
@@ -166,10 +172,7 @@ public static class StreamExtensions
     {
         uint value = 0;
         var span = new Span<byte>((byte*)&value, sizeof(uint));
-        if (stream.Read(span) != sizeof(uint))
-        {
-            throw new EndOfStreamException();
-        }
+        stream.ReadExactly(span);
 
         if (isLittleEndian != BitConverter.IsLittleEndian)
         {
@@ -186,10 +189,7 @@ public static class StreamExtensions
     {
         ulong value = 0;
         var span = new Span<byte>((byte*)&value, sizeof(ulong));
-        if (stream.Read(span) != sizeof(ulong))
-        {
-            throw new EndOfStreamException();
-        }
+        stream.ReadExactly(span);
 
         if (isLittleEndian != BitConverter.IsLittleEndian)
         {
@@ -261,72 +261,81 @@ public static class StreamExtensions
     /// <param name="sizeToRead">Size of the element to read (might be smaller or bigger).</param>
     /// <param name="data">The data read.</param>
     /// <returns><c>true</c> if reading was successful. <c>false</c> otherwise.</returns>
-    public static unsafe bool TryReadData<T>(this Stream stream, int sizeToRead, out T data) where T : unmanaged
+    public static bool TryReadData<T>(this Stream stream, int sizeToRead, out T data) where T : unmanaged
     {
         if (sizeToRead <= 0) throw new ArgumentOutOfRangeException(nameof(sizeToRead));
 
-        int dataByteCount = sizeof(T);
-        int byteRead;
+        data = default;
+        var bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref data, 1));
+        var count = Math.Min(bytes.Length, sizeToRead);
+        if (stream.ReadAtLeast(bytes[..count], count, throwOnEndOfStream: false) != count) return false;
 
-        // If we are requested to read more data than the sizeof(T)
-        // we need to read it to an intermediate buffer before transferring it to T data
-        if (sizeToRead > dataByteCount)
+        // Consume any trailing bytes without renting a buffer sized by the file.
+        var remaining = sizeToRead - count;
+        if (remaining == 0) return true;
+        Span<byte> padding = stackalloc byte[256];
+        while (remaining > 0)
         {
-            var buffer = ArrayPool<byte>.Shared.Rent(sizeToRead);
-            var span = new Span<byte>(buffer, 0, sizeToRead);
-            byteRead = stream.Read(span);
-            data = MemoryMarshal.Cast<byte, T>(span)[0];
-            ArrayPool<byte>.Shared.Return(buffer);
+            var read = stream.Read(padding[..Math.Min(remaining, padding.Length)]);
+            if (read == 0) return false;
+            remaining -= read;
         }
-        else
-        {
-            // Clear the data if the size requested is less than the expected struct to read
-            if (sizeToRead < dataByteCount)
-            {
-                data = default;
-            }
+        return true;
+    }
 
-            Unsafe.SkipInit(out data);
-            byteRead = stream.Read(MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref data, 1)).Slice(0, sizeToRead));
+    private static long GetReadLength(Stream stream, ulong size, DiagnosticBag diagnostics, out long position)
+    {
+        position = stream.Position;
+        var length = stream.Length;
+        if (position < 0 || position > length)
+        {
+            diagnostics.Error(DiagnosticId.CMN_ERR_UnexpectedEndOfFile, $"Position {position} is outside of the stream length {length} in bytes");
+            position = length;
+            return 0;
         }
-        return byteRead == sizeToRead;
+
+        var remaining = length - position;
+        if (size > (ulong)remaining)
+        {
+            diagnostics.Error(DiagnosticId.CMN_ERR_UnexpectedEndOfFile, $"Unexpected end of file. Expecting to read {size} bytes at offset {position} while remaining length is {remaining}");
+            return remaining;
+        }
+
+        return (long)size;
     }
 
     public static SubStream ReadAsSubStream(this Stream stream, ulong size, DiagnosticBag diagnostics)
     {
-        var position = stream.Position;
-        if (position + (long)size > stream.Length)
-        {
-            if (position < stream.Length)
-            {
-                size = stream.Position < stream.Length ? (ulong)(stream.Length - stream.Position) : 0;
-                diagnostics.Error(DiagnosticId.CMN_ERR_UnexpectedEndOfFile, $"Unexpected end of file. Expecting to slice {size} bytes at offset {position} while remaining length is {size}");
-            }
-            else
-            {
-                position = stream.Length;
-                size = 0;
-                diagnostics.Error(DiagnosticId.CMN_ERR_UnexpectedEndOfFile, $"Unexpected end of file. Position of slice {position} is outside of the stream length {stream.Length} in bytes");
-            }
-        }
-
-        return new SubStream(stream, position, (long)size);
+        var length = GetReadLength(stream, size, diagnostics, out var position);
+        return new SubStream(stream, position, length);
     }
 
     public static MemoryStream ReadAsMemoryStream(this Stream stream, ulong size, DiagnosticBag diagnostics)
     {
-        var memoryStream = new MemoryStream((int)size);
-        if (size == 0) return memoryStream;
-
-        memoryStream.SetLength((long)size);
-
-        var buffer = memoryStream.GetBuffer();
-        var span = new Span<byte>(buffer, 0, (int)size);
-        var readSize = stream.Read(span);
-
-        if ((int)size != readSize)
+        if (size > (ulong)Array.MaxLength)
         {
-            diagnostics.Error(DiagnosticId.CMN_ERR_UnexpectedEndOfFile, $"Unexpected end of file. Expecting to read {size} bytes at offset {stream.Position}");
+            diagnostics.Error(DiagnosticId.CMN_ERR_UnexpectedEndOfFile, $"Cannot copy {size} bytes to a memory stream. Maximum length is {Array.MaxLength} bytes.");
+            return new MemoryStream();
+        }
+
+        // When the remaining length is unknown, grow only as bytes arrive.
+        var canSeek = stream.CanSeek;
+        var length = canSeek ? (int)GetReadLength(stream, size, diagnostics, out _) : (int)size;
+        var chunkSize = canSeek ? length : Math.Min(length, 80 * 1024);
+        var memoryStream = new MemoryStream(chunkSize);
+        var read = 0;
+        while (read < length)
+        {
+            var count = Math.Min(chunkSize, length - read);
+            memoryStream.SetLength(read + count);
+            var buffer = memoryStream.GetBuffer().AsSpan(read, count);
+            read += stream.ReadAtLeast(buffer, count, throwOnEndOfStream: false);
+            if (read < memoryStream.Length)
+            {
+                diagnostics.Error(DiagnosticId.CMN_ERR_UnexpectedEndOfFile, $"Unexpected end of file. Expecting to read {length} bytes but only read {read} bytes.");
+                memoryStream.SetLength(read);
+                break;
+            }
         }
 
         return memoryStream;
@@ -338,7 +347,7 @@ public static class StreamExtensions
     /// <see cref="MemoryStream"/>.
     /// </summary>
     /// <param name="size">Size of the data to read.</param>
-    /// <returns>A <see cref="SubStream"/> if <see cref="keepOriginalStreamForSubStreams"/> is <c>false</c> otherwise as a 
+    /// <returns>A <see cref="SubStream"/> if <paramref name="keepOriginalStreamForSubStreams"/> is <c>true</c>; otherwise a
     /// <see cref="MemoryStream"/>.</returns>
     public static Stream ReadAsStream(this Stream sourceStream, ulong size, DiagnosticBag diagnostics, bool keepOriginalStreamForSubStreams)
     {

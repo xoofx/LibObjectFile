@@ -26,7 +26,7 @@ public class SubStream : Stream
         if (!baseStream.CanSeek) throw new ArgumentException("Invalid base stream that can't be seek.");
         if (position < 0) throw new ArgumentOutOfRangeException(nameof(position));
         if (length < 0) throw new ArgumentOutOfRangeException(nameof(length));
-        if (position + length > baseStream.Length) throw new ArgumentOutOfRangeException(nameof(position), $"The position {position} + length {length} > baseStream.Length {baseStream.Length}");
+        if (length > baseStream.Length - position) throw new ArgumentOutOfRangeException(nameof(position), $"The position {position} + length {length} > baseStream.Length {baseStream.Length}");
 
         _baseStream = baseStream;
         _length = length;

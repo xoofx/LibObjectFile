@@ -42,7 +42,11 @@ public abstract class ObjectFileReaderWriter : VisitorContextBase
     public ulong Position
     {
         get => (ulong) Stream.Position;
-        set => Stream.Seek((long)value, SeekOrigin.Begin);
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, (ulong)long.MaxValue);
+            Stream.Seek((long)value, SeekOrigin.Begin);
+        }
     }
 
     public ulong Length
@@ -249,17 +253,24 @@ public abstract class ObjectFileReaderWriter : VisitorContextBase
         size = size == 0 ? (ulong)inputStream.Length : size;
         var buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
 
-        while (size != 0)
+        try
         {
-            var sizeToRead = size >= (ulong)buffer.Length ? buffer.Length : (int)size;
-            var sizeRead = inputStream.Read(buffer, 0, sizeToRead);
-            if (sizeRead <= 0) break;
+            while (size != 0)
+            {
+                var sizeToRead = size >= (ulong)buffer.Length ? buffer.Length : (int)size;
+                var sizeRead = inputStream.Read(buffer, 0, sizeToRead);
+                if (sizeRead <= 0) break;
 
-            Stream.Write(buffer, 0, sizeRead);
-            size -= (ulong)sizeRead;
+                Stream.Write(buffer, 0, sizeRead);
+                size -= (ulong)sizeRead;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+            inputStream.Seek(0, SeekOrigin.Begin);
         }
 
-        inputStream.Seek(0, SeekOrigin.Begin);
         if (size != 0)
         {
             throw new InvalidOperationException("Unable to write stream entirely");

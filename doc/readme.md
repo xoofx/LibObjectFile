@@ -25,7 +25,7 @@ This class is the equivalent of the ELF Header and contains also sections and se
 ElfFile elf = ElfFile.Read(inputStream);
 ``` 
 
-Use `ElfFile.TryRead(inputStream, out var elf, out var diagnostics)` to check the result without throwing an `ObjectFileException`. Discard any partial result on failure. The reader checks identification and version fields, file-backed ranges, table strides, links and note sizes before using them. It handles extended section counts, `SHN_XINDEX` and `PN_XNUM` via section zero. A successful read does not guarantee that the image is executable.
+Use `ElfFile.TryRead(inputStream, out var elf, out var diagnostics)` to check the result without throwing an `ObjectFileException`. Discard any partial result on failure. The reader checks identification and version fields, file-backed ranges, table strides, links and note sizes before using them. It handles extended section counts, `SHN_XINDEX` and `PN_XNUM` via section zero. Nonempty string tables must start and end with NUL; `ElfStringTable.TryGetString` never reads beyond the table. A successful read does not guarantee that the image is executable.
 
 ### ELF Writing
 

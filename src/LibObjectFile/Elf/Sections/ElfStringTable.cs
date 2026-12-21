@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using LibObjectFile.Collections;
+using LibObjectFile.Diagnostics;
 using LibObjectFile.IO;
 
 namespace LibObjectFile.Elf;
@@ -67,10 +68,29 @@ public class ElfStringTable : ElfSection
         Size = (ulong)_stream.Length;
     }
 
-    public override void Read(ElfReader reader)
+    public override void Read(ElfReader reader) => Read(reader, reader.KeepOriginalStreamForSubStreams);
+
+    internal void Read(ElfReader reader, bool useSubStream)
     {
         reader.Position = Position;
-        _stream = reader.ReadAsStream(Size);
+        _stream = reader.Stream.ReadAsStream(Size, reader.Diagnostics, useSubStream);
+        _mapIndexToString.Clear();
+        _mapStringToIndex.Clear();
+        if ((ulong)_stream.Length != Size) return;
+
+        var validStart = Size == 0 || _stream.ReadByte() == 0;
+        if (validStart)
+        {
+            _mapIndexToString[0] = string.Empty;
+            _mapStringToIndex[string.Empty] = 0;
+        }
+
+        if (Size == 0) return;
+        _stream.Position = _stream.Length - 1;
+        if (_stream.ReadByte() != 0 || !validStart)
+        {
+            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidStringIndex, $"String table at offset {Position} must begin and end with NUL.");
+        }
     }
 
     public override void Write(ElfWriter writer)
@@ -144,26 +164,25 @@ public class ElfStringTable : ElfSection
         return newName;
     }
 
+    /// <summary>
+    /// Tries to read a UTF-8 string at a byte offset within this table.
+    /// </summary>
+    /// <returns>False for an invalid offset or a string without a terminating NUL in the table.</returns>
     public bool TryGetString(uint index, out string text)
     {
-        if (index == 0)
-        {
-            text = string.Empty;
-            return true;
-        }
-
         if (_mapIndexToString.TryGetValue(index, out text!))
         {
             return true;
         }
 
-        if (index >= _stream.Length)
+        if (index == 0 || index >= _stream.Length)
         {
+            text = string.Empty;
             return false;
         }
 
         _stream.Position = index;
-        text = _stream.ReadStringUTF8NullTerminated();
+        if (!_stream.TryReadStringUTF8NullTerminated(out text)) return false;
         _mapIndexToString.Add(index, text);
 
         // Don't try to override an existing mapping
