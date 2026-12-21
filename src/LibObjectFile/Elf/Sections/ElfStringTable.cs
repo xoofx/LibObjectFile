@@ -72,7 +72,7 @@ public class ElfStringTable : ElfSection
 
     internal void Read(ElfReader reader, bool useSubStream)
     {
-        reader.Position = Position;
+        if (!reader.TrySeek(Position, Size)) return;
         _stream = reader.Stream.ReadAsStream(Size, reader.Diagnostics, useSubStream);
         _mapIndexToString.Clear();
         _mapStringToIndex.Clear();

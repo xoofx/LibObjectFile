@@ -158,7 +158,7 @@ namespace LibObjectFile.Elf
         /// Standalone counterpart to the full-file read path, mirroring <see cref="ElfFile.Read(Stream, ElfReaderOptions)"/>.
         /// </summary>
         /// <exception cref="InvalidOperationException">The section is not attached to an <see cref="ElfFile"/>.</exception>
-        /// <exception cref="InvalidDataException">The input is not a whole, representable number of dynamic entries.</exception>
+        /// <exception cref="InvalidDataException">The input has an invalid entry count, a partial entry or no DT_NULL terminator.</exception>
         public void Read(Stream stream)
         {
             ArgumentNullException.ThrowIfNull(stream);
@@ -172,9 +172,8 @@ namespace LibObjectFile.Elf
                 throw new InvalidDataException("Invalid dynamic table size.");
             var numberOfEntries = (int)(stream.Length / entrySize);
 
-            Entries.Clear();
-            Entries.EnsureCapacity(numberOfEntries);
-            ReadEntries(reader, Entries, _is32, numberOfEntries, stopAtNull: false);
+            if (!ReadSectionEntries(reader, numberOfEntries))
+                throw new InvalidDataException("Missing DT_NULL in the dynamic table.");
         }
 
         protected override void UpdateLayoutCore(ElfVisitorContext context)
@@ -188,14 +187,17 @@ namespace LibObjectFile.Elf
 
         public override void Read(ElfReader reader)
         {
-            reader.Position = Position;
-            Entries.Clear();
-
-            var numberOfEntries = (int)(base.Size / base.TableEntrySize);
-            Entries.EnsureCapacity(numberOfEntries);
-            ReadEntries(reader, Entries, _is32, numberOfEntries, stopAtNull: false);
-            if (!Entries.Exists(static entry => entry.Tag == ElfNative.DT_NULL))
+            if (!reader.TrySeekTable(this, out var numberOfEntries)) return;
+            if (!ReadSectionEntries(reader, numberOfEntries))
                 reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidDynamicTable, "Missing DT_NULL in SHT_DYNAMIC.");
+        }
+
+        private bool ReadSectionEntries(ElfReader reader, int count)
+        {
+            Entries.Clear();
+            Entries.EnsureCapacity(count);
+            ReadEntries(reader, Entries, _is32, count, stopAtNull: false);
+            return Entries.Exists(static entry => entry.Tag == ElfNative.DT_NULL);
         }
 
         internal static List<ElfDynamic>? ReadSegmentEntries(ElfReader reader, ElfSegment segment)
@@ -209,7 +211,7 @@ namespace LibObjectFile.Elf
                 return null;
             }
 
-            reader.Position = segment.Position;
+            if (!reader.TrySeek(segment.Position, segment.Size)) return null;
             var entries = new List<ElfDynamic>();
             ReadEntries(reader, entries, is32, (int)count, stopAtNull: true);
             if (entries[^1].Tag == ElfNative.DT_NULL) return entries;

@@ -27,11 +27,10 @@ public sealed class ElfSymbolTableSectionHeaderIndices : ElfSection
 
     public override void Read(ElfReader reader)
     {
-        reader.Position = Position;
-        var numberOfEntries = base.Size / TableEntrySize;
+        if (!reader.TrySeekTable(this, out var numberOfEntries)) return;
         _entries.Clear();
-        _entries.Capacity = (int)numberOfEntries;
-        for (ulong i = 0; i < numberOfEntries; i++)
+        _entries.Capacity = numberOfEntries;
+        for (int i = 0; i < numberOfEntries; i++)
         {
             _entries.Add(reader.ReadU32());
         }

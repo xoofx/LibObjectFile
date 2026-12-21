@@ -6,6 +6,7 @@ using System;
 using System.IO;
 using System.Linq;
 using LibObjectFile.Elf;
+using LibObjectFile.IO;
 
 namespace LibObjectFile.Tests.Elf;
 
@@ -69,6 +70,30 @@ public class ElfMetadataTests : ElfTestBase
         data[0x3d8 + 24] = 0xff; // invalid dynamic symbol name
         Assert.IsTrue(ElfFile.TryRead(data, out _, out _, new ElfReaderOptions { ReadMode = ElfReadMode.MetadataOnly }));
         Assert.IsFalse(ElfFile.TryRead(data, out _, out _, new ElfReaderOptions { ReadMode = ElfReadMode.MetadataAndDynamicSymbols }));
+    }
+
+    [TestMethod]
+    [DataRow(ElfReadMode.Full)]
+    [DataRow(ElfReadMode.MetadataOnly)]
+    [DataRow(ElfReadMode.MetadataAndDynamicSymbols)]
+    public void EmbeddedImageHonorsSliceBoundaries(ElfReadMode mode)
+    {
+        var bytes = File.ReadAllBytes(GetFile("helloworld"));
+        var padded = new byte[bytes.Length + 16];
+        bytes.CopyTo(padded, 9);
+        using var source = new MemoryStream(padded);
+        using var slice = new SubStream(source, 9, bytes.Length);
+        var options = new ElfReaderOptions { ReadMode = mode, UseSubStream = true };
+        var file = ElfFile.Read(slice, options);
+        Assert.AreEqual("libc.so.6", file.DynamicInfo!.NeededLibraries.Single());
+        Assert.AreEqual("/lib64/ld-linux-x86-64.so.2", file.Interpreter);
+        Assert.AreEqual(bytes.Length - 1L, slice.Seek(-1, SeekOrigin.End));
+        Assert.AreEqual((int)bytes[^1], slice.ReadByte());
+        Assert.AreEqual(-1, slice.ReadByte());
+
+        using var truncated = new SubStream(source, 9, bytes.Length - 1);
+        Assert.IsFalse(ElfFile.TryRead(truncated, out _, out var diagnostics, options));
+        Assert.IsTrue(diagnostics.HasErrors);
     }
 
     [TestMethod]

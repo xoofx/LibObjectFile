@@ -42,7 +42,7 @@ public sealed class ElfStreamContentData : ElfContentData
 
     public override void Read(ElfReader reader)
     {
-        reader.Position = Position;
+        if (!reader.TrySeek(Position, Size)) return;
         Stream = reader.ReadAsStream(Size);
     }
 

@@ -37,10 +37,8 @@ public sealed class ElfSymbolTable : ElfSection
 
     public override void Read(ElfReader reader)
     {
-        reader.Position = Position;
+        if (!reader.TrySeekTable(this, out var numberOfEntries)) return;
         Entries.Clear();
-
-        var numberOfEntries = (int)(base.Size / base.TableEntrySize);
         var entries = Entries;
         CollectionsMarshal.SetCount(entries, numberOfEntries);
 

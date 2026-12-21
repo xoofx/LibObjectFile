@@ -40,14 +40,14 @@ public sealed class ElfRelocationTable : ElfSection
 
     public override void Read(ElfReader reader)
     {
-        reader.Position = Position;
+        if (!reader.TrySeekTable(this, out var numberOfEntries)) return;
         if (_is32)
         {
-            Read32(reader);
+            Read32(reader, numberOfEntries);
         }
         else
         {
-            Read64(reader);
+            Read64(reader, numberOfEntries);
         }
     }
 
@@ -63,16 +63,15 @@ public sealed class ElfRelocationTable : ElfSection
         }
     }
 
-    private unsafe void Read32(ElfReader reader)
+    private void Read32(ElfReader reader, int numberOfEntries)
     {
-        var numberOfEntries = base.Size / base.TableEntrySize;
         var entries = _entries;
-        CollectionsMarshal.SetCount(entries, (int)numberOfEntries);
+        CollectionsMarshal.SetCount(entries, numberOfEntries);
         var span = CollectionsMarshal.AsSpan(entries);
 
         if (IsRelocationWithAddends)
         {
-            using var batch = new BatchDataReader<ElfNative.Elf32_Rela>(reader.Stream, (int)numberOfEntries);
+            using var batch = new BatchDataReader<ElfNative.Elf32_Rela>(reader.Stream, numberOfEntries);
             ref var entry = ref MemoryMarshal.GetReference(span);
             while (batch.HasNext())
             {
@@ -87,7 +86,7 @@ public sealed class ElfRelocationTable : ElfSection
         }
         else
         {
-            using var batch = new BatchDataReader<ElfNative.Elf32_Rel>(reader.Stream, (int)numberOfEntries);
+            using var batch = new BatchDataReader<ElfNative.Elf32_Rel>(reader.Stream, numberOfEntries);
             ref var entry = ref MemoryMarshal.GetReference(span);
             while (batch.HasNext())
             {
@@ -102,16 +101,15 @@ public sealed class ElfRelocationTable : ElfSection
         }
     }
 
-    private unsafe void Read64(ElfReader reader)
+    private void Read64(ElfReader reader, int numberOfEntries)
     {
-        var numberOfEntries = base.Size / base.TableEntrySize;
         var entries = _entries;
-        CollectionsMarshal.SetCount(entries, (int)numberOfEntries);
+        CollectionsMarshal.SetCount(entries, numberOfEntries);
         var span = CollectionsMarshal.AsSpan(entries);
 
         if (IsRelocationWithAddends)
         {
-            using var batch = new BatchDataReader<ElfNative.Elf64_Rela>(reader.Stream, (int)numberOfEntries);
+            using var batch = new BatchDataReader<ElfNative.Elf64_Rela>(reader.Stream, numberOfEntries);
             ref var entry = ref MemoryMarshal.GetReference(span);
             while (batch.HasNext())
             {
@@ -126,7 +124,7 @@ public sealed class ElfRelocationTable : ElfSection
         }
         else
         {
-            using var batch = new BatchDataReader<ElfNative.Elf64_Rel>(reader.Stream, (int)numberOfEntries);
+            using var batch = new BatchDataReader<ElfNative.Elf64_Rel>(reader.Stream, numberOfEntries);
             ref var entry = ref MemoryMarshal.GetReference(span);
             while (batch.HasNext())
             {

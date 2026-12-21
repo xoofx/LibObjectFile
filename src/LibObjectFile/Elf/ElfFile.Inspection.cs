@@ -155,7 +155,6 @@ partial class ElfFile
                 return;
             }
 
-            if (!reader.TryValidateRange(offset, size.Value)) return;
             // Resolve just the referenced strings. The snapshot doesn't retain the stream.
             strings = new ElfStringTable(true) { Position = offset, Size = size.Value };
             strings.Read(reader, useSubStream: true);

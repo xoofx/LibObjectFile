@@ -47,7 +47,7 @@ public sealed class ElfNoteTable : ElfSection
 
     public override unsafe void Read(ElfReader reader)
     {
-        reader.Position = Position;
+        if (!reader.TrySeek(Position, Size)) return;
         var sizeToRead = (long)base.Size;
 
         var entrySize = (long)sizeof(ElfNative.Elf32_Nhdr);

@@ -2,9 +2,9 @@
 // This file is licensed under the BSD-Clause 2 license.
 // See the license.txt file in the project root for more information.
 
-using LibObjectFile.Diagnostics;
 using System;
 using System.IO;
+using LibObjectFile.Diagnostics;
 
 namespace LibObjectFile.Elf;
 
@@ -39,6 +39,31 @@ public abstract class ElfReader : ObjectFileReaderWriter, IElfDecoder
         Diagnostics.Error(id, $"ELF range at offset {offset} of size {size} exceeds file length {length}.");
         return false;
     }
+
+    internal bool TrySeek(ulong offset, ulong size, DiagnosticId id = DiagnosticId.ELF_ERR_InvalidFileRange)
+    {
+        if (!TryValidateRange(offset, size, id)) return false;
+        Position = offset;
+        return true;
+    }
+
+    internal bool TryGetTableEntryCount(ElfSection section, out int count)
+    {
+        var stride = section.TableEntrySize;
+        if (stride == 0 || section.AdditionalTableEntrySize != 0 ||
+            section.Size % stride != 0 || section.Size / stride > (ulong)Array.MaxLength)
+        {
+            Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSectionEntrySize,
+                $"Invalid {section.Type} table at offset {section.Position}: {section.Size} bytes with entry size {stride}.");
+            count = 0;
+            return false;
+        }
+        count = (int)(section.Size / stride);
+        return true;
+    }
+
+    internal bool TrySeekTable(ElfSection section, out int count)
+        => TryGetTableEntryCount(section, out count) && TrySeek(section.Position, section.Size);
 
     public bool TryResolveLink(ref ElfSectionLink link)
     {

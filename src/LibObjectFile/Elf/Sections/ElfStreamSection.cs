@@ -50,7 +50,7 @@ public sealed class ElfStreamSection : ElfSection
 
     public override void Read(ElfReader reader)
     {
-        reader.Position = Position;
+        if (!reader.TrySeek(Position, Size)) return;
         Stream = reader.ReadAsStream(Size);
     }
 

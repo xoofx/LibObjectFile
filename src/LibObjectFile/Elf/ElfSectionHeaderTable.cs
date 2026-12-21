@@ -38,9 +38,8 @@ public sealed partial class ElfSectionHeaderTable : ElfContentData
             return;
         }
 
-        if (!reader.TryValidateRange(Position, stride, DiagnosticId.ELF_ERR_InvalidSectionHeaderStreamOffset)) return;
+        if (!reader.TrySeek(Position, stride, DiagnosticId.ELF_ERR_InvalidSectionHeaderStreamOffset)) return;
         _additionalEntrySize = (ushort)(stride - EntrySizeOf);
-        reader.Position = Position;
         using var tempSpan = TempSpan<byte>.Create(stride, out var span);
         var first = ReadSectionTableEntryWrap(reader, 0, span);
         if (reader.Diagnostics.HasErrors) return;
@@ -63,6 +62,11 @@ public sealed partial class ElfSectionHeaderTable : ElfContentData
         }
         if (layout.ProgramHeaderCount == ushort.MaxValue)
         {
+            if (first.Info.SpecialIndex == 0 || first.Info.SpecialIndex > Array.MaxLength)
+            {
+                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidProgramHeaderSize, $"Invalid extended program header count {first.Info.SpecialIndex}.");
+                return;
+            }
             layout.ProgramHeaderCount = (uint)first.Info.SpecialIndex;
             first.Info = default;
         }
@@ -77,13 +81,7 @@ public sealed partial class ElfSectionHeaderTable : ElfContentData
             if (section.HasContent && !reader.TryValidateRange(section.Position, section.Size)) return;
             if (section is ElfSymbolTable or ElfDynamicLinkingTable or ElfRelocationTable or ElfSymbolTableSectionHeaderIndices)
             {
-                var entrySize = section.TableEntrySize;
-                if (entrySize == 0 || section.Size % entrySize != 0 || section.Size / entrySize > (ulong)Array.MaxLength)
-                {
-                    reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSectionEntrySize,
-                        $"Section {i} of size {section.Size} is not a representable table of {entrySize}-byte entries.");
-                    return;
-                }
+                if (!reader.TryGetTableEntryCount(section, out _)) return;
             }
             reader.File.Content.Add(section);
         }

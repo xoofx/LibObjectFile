@@ -114,6 +114,81 @@ public class ElfValidationTests : ElfTestBase
     }
 
     [TestMethod]
+    [DataRow(6)]  // SHT_DYNSYM
+    [DataRow(10)] // SHT_RELA
+    [DataRow(23)] // SHT_DYNAMIC
+    [DataRow(28)] // SHT_SYMTAB
+    public void DirectTableReadsCheckBoundsBeforeSeeking(int sectionIndex)
+    {
+        var bytes = Sample();
+        using var stream = new MemoryStream(bytes);
+        var elf = ElfFile.Read(stream);
+        var reader = ElfReader.Create(elf, stream, new ElfReaderOptions());
+        var section = elf.Sections[sectionIndex];
+        var size = section.Size;
+        stream.Position = 1;
+
+        section.Size = size + 1;
+        section.Read(reader);
+        Assert.IsTrue(reader.Diagnostics.HasErrors);
+        Assert.AreEqual(DiagnosticId.ELF_ERR_InvalidSectionEntrySize, reader.Diagnostics.Messages[0].Id);
+        Assert.AreEqual(1L, stream.Position);
+
+        section.Size = size;
+        foreach (var offset in new[] { ulong.MaxValue, (ulong)bytes.Length - size + 1 })
+        {
+            reader.Diagnostics.Clear();
+            section.Position = offset;
+            section.Read(reader);
+            Assert.IsTrue(reader.Diagnostics.HasErrors);
+            Assert.AreEqual(DiagnosticId.ELF_ERR_InvalidFileRange, reader.Diagnostics.Messages[0].Id);
+            Assert.AreEqual(1L, stream.Position);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(ElfArch.I386, ElfEncoding.Lsb, 8)]
+    [DataRow(ElfArch.X86_64, ElfEncoding.Msb, 16)]
+    public void StandaloneDynamicTableRequiresWholeTerminatedEntries(ElfArch arch, ElfEncoding encoding, int stride)
+    {
+        var elf = new ElfFile(arch) { Encoding = encoding };
+        var table = new ElfDynamicLinkingTable();
+        elf.Add(table);
+        var bytes = new byte[2 * stride];
+        bytes[encoding == ElfEncoding.Lsb ? 0 : stride / 2 - 1] = 1; // DT_NEEDED
+        Assert.ThrowsExactly<InvalidDataException>(() => table.Read(new MemoryStream(bytes[..^1])));
+        Assert.ThrowsExactly<InvalidDataException>(() => table.Read(new MemoryStream(bytes[..stride])));
+        Assert.ThrowsExactly<InvalidDataException>(() => table.Read(new MemoryStream()));
+        table.Read(new MemoryStream(bytes));
+        Assert.AreEqual(2, table.Entries.Count);
+        Assert.AreEqual(ElfDynamicTag.Needed, table.Entries[0].TagType);
+        Assert.AreEqual(ElfDynamicTag.Null, table.Entries[1].TagType);
+    }
+
+    [TestMethod]
+    public void UninitializedRelocationsDoNotDivideByZero()
+    {
+        var elf = new ElfFile(ElfArch.X86_64);
+        var table = new ElfRelocationTable(false);
+        elf.Add(table);
+        using var stream = new MemoryStream();
+        var reader = ElfReader.Create(elf, stream, new ElfReaderOptions());
+        table.Read(reader);
+        Assert.IsTrue(reader.Diagnostics.HasErrors);
+        Assert.AreEqual(DiagnosticId.ELF_ERR_InvalidSectionEntrySize, reader.Diagnostics.Messages[0].Id);
+    }
+
+    [TestMethod]
+    public void ExtendedProgramCountCannotResolveToZero()
+    {
+        var data = Sample();
+        data.AsSpan(32, 8).Clear();
+        data[56] = data[57] = 0xff;
+        // The first section's sh_info is zero. It must not bypass the missing e_phoff check.
+        Reject(data);
+    }
+
+    [TestMethod]
     public void InvalidRelTable()
     {
         var data = Sample();

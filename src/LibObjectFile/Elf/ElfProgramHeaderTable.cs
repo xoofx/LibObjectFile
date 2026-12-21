@@ -29,10 +29,9 @@ public sealed partial class ElfProgramHeaderTable : ElfContentData
                 $"Invalid program header table: {layout.ProgramHeaderCount} entries of {layout.SizeOfProgramHeaderEntry} bytes, expected at least {entrySize} bytes each.");
             return;
         }
-        if (!reader.TryValidateRange(Position, (ulong)layout.ProgramHeaderCount * layout.SizeOfProgramHeaderEntry,
+        if (!reader.TrySeek(Position, (ulong)layout.ProgramHeaderCount * layout.SizeOfProgramHeaderEntry,
             DiagnosticId.ELF_ERR_InvalidProgramHeaderStreamOffset)) return;
 
-        reader.Position = Position;
         AdditionalEntrySize = (uint)(layout.SizeOfProgramHeaderEntry - entrySize);
         if (_is32)
         {
