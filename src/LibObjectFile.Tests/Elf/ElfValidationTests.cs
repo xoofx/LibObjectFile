@@ -253,6 +253,35 @@ public class ElfValidationTests : ElfTestBase
     }
 
     [TestMethod]
+    [DataRow(4, false)]
+    [DataRow(4, true)]
+    [DataRow(8, false)]
+    [DataRow(8, true)]
+    public void NoteNamesAlignmentAndPadding(int alignment, bool useSubStream)
+    {
+        var bytes = Sample();
+        // Two distinct note owners: no name (namesz=0) and an empty string (namesz=1).
+        // The 8-byte layout and descriptors match llvm-readelf -n on llvm-mc output.
+        var notes = alignment == 8
+            ? Convert.FromHexString("00000000 01000000 07000000 fe0fdcba 7f555555 55555555 01000000 04000000 08000000 00111111 2a000000 33333333".Replace(" ", ""))
+            : Convert.FromHexString("00000000 01000000 07000000 7f555555 01000000 04000000 08000000 00111111 2a000000".Replace(" ", ""));
+        notes.CopyTo(bytes, 0x338);
+        var header = SectionHeaders + 2 * 64;
+        bytes[header + 32] = (byte)notes.Length;
+        bytes[header + 48] = (byte)alignment;
+        var elf = ElfFile.Read(bytes, new ElfReaderOptions { UseSubStream = useSubStream });
+        var table = (ElfNoteTable)elf.Sections[2];
+        Assert.AreEqual(2, table.Entries.Count);
+        Assert.AreEqual(0x7f, ((ElfCustomNote)table.Entries[0]).Descriptor!.ReadByte());
+        Assert.AreEqual(42, ((ElfCustomNote)table.Entries[1]).Descriptor!.ReadByte());
+        using var output = new MemoryStream();
+        elf.Write(output);
+        ByteArrayAssert.AreEqual(bytes, output.ToArray());
+        bytes[header + 32]--;
+        Reject(bytes);
+    }
+
+    [TestMethod]
     public void ExtendedSectionHeaderStrideRoundTrips()
     {
         var input = Sample();

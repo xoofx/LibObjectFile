@@ -13,6 +13,11 @@ public abstract class ElfNote
     {
     }
 
+    // Preserve the wire distinction between no owner and a one-byte empty name.
+    internal bool OmitName { get; set; }
+    internal byte[]? NamePadding { get; set; }
+    internal byte[]? DescriptorPadding { get; set; }
+
     /// <summary>
     /// Gets or sets the name of this note.
     /// </summary>

@@ -26,21 +26,24 @@ public sealed class ElfNoteTable : ElfSection
     /// </summary>
     public List<ElfNote> Entries { get; }
 
+    private uint Alignment => VirtualAddressAlignment == 8 ? 8u : 4u;
+
+    private static uint NameSize(ElfNote note)
+    {
+        var name = note.GetName();
+        return name is null || (note.OmitName && name.Length == 0) ? 0 : (uint)Encoding.UTF8.GetByteCount(name) + 1;
+    }
+
+    private int Padding(ulong length) => (int)(AlignHelper.AlignUp(length, Alignment) - length);
+
     protected override unsafe void UpdateLayoutCore(ElfVisitorContext context)
     {
         ulong size = 0;
-        ulong entrySize = (ulong)sizeof(ElfNative.Elf32_Nhdr);
-
-        foreach (var elfNote in Entries)
+        foreach (var note in Entries)
         {
-            var name = elfNote.GetName();
-            size += (ulong)Encoding.UTF8.GetByteCount(name) + 1;
-            size = AlignHelper.AlignUp(size, 4);
-
-            size += (ulong)elfNote.GetDescriptorSize();
-            size = AlignHelper.AlignUp(size, 4);
-
-            size += entrySize;
+            // The first alignment includes the 12-byte header, which matters for 8-byte notes.
+            size += AlignHelper.AlignUp((ulong)sizeof(ElfNative.Elf32_Nhdr) + NameSize(note), Alignment);
+            size += AlignHelper.AlignUp((ulong)note.GetDescriptorSize(), Alignment);
         }
         Size = size;
     }
@@ -48,98 +51,85 @@ public sealed class ElfNoteTable : ElfSection
     public override unsafe void Read(ElfReader reader)
     {
         if (!reader.TrySeek(Position, Size)) return;
-        var sizeToRead = (long)base.Size;
-
-        var entrySize = (long)sizeof(ElfNative.Elf32_Nhdr);
-
-        var startPosition = (ulong)reader.Stream.Position;
-        while (sizeToRead >= entrySize)
+        Entries.Clear();
+        var headerSize = (ulong)sizeof(ElfNative.Elf32_Nhdr);
+        var remaining = Size;
+        while (remaining >= headerSize)
         {
-            ElfNative.Elf32_Nhdr nativeNote;
-            ulong noteStartOffset = (ulong)reader.Stream.Position;
-            if (!reader.TryReadData((int)entrySize, out nativeNote))
+            var start = reader.Position;
+            if (!reader.TryReadData((int)headerSize, out ElfNative.Elf32_Nhdr header))
             {
-                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_IncompleteNoteEntrySize, $"Unable to read entirely the note entry [{Entries.Count}] from {Type} section [{Index}]. Not enough data (size: {entrySize}) read at offset {noteStartOffset} from the stream");
-                break;
-            }
-
-            var nameLength = reader.Decode(nativeNote.n_namesz);
-            var descriptorLength = reader.Decode(nativeNote.n_descsz);
-                
-            var payloadSize = AlignHelper.AlignUp((ulong)nameLength, 4) + AlignHelper.AlignUp((ulong)descriptorLength, 4);
-            if (payloadSize > (ulong)(sizeToRead - entrySize) || nameLength > Array.MaxLength || descriptorLength > Array.MaxLength)
-            {
-                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_IncompleteNoteEntrySize, $"Note at {noteStartOffset} exceeds its section or the supported size.");
+                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_IncompleteNoteEntrySize, $"Incomplete note at offset {start}.");
                 return;
             }
 
-            var noteType = new ElfNoteTypeEx(reader.Decode(nativeNote.n_type));
-            var noteName = nameLength == 0 ? string.Empty : reader.ReadStringUTF8NullTerminated(nameLength);
-            SkipPaddingAlignedTo4Bytes(reader, (ulong)reader.Stream.Position - startPosition);
-
-            var note = CreateNote(reader, noteName, noteType);
-
-            note.ReadDescriptorInternal(reader, descriptorLength);
-            if (reader.Diagnostics.HasErrors) return;
-
-            SkipPaddingAlignedTo4Bytes(reader, (ulong)reader.Stream.Position - startPosition);
-
-            Entries.Add(note);
-
-            ulong noteEndOffset = (ulong)reader.Stream.Position;
-            sizeToRead -= (long)(noteEndOffset - noteStartOffset);
-        }
-        if (sizeToRead != 0)
-        {
-            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_IncompleteNoteEntrySize, $"Incomplete note header: {sizeToRead} bytes remaining.");
-        }
-    }
-
-    private void SkipPaddingAlignedTo4Bytes(ElfReader reader, ulong offset)
-    {
-        if ((offset & 3) != 0)
-        {
-            var toWrite = 4 - (int)(offset & 3);
-            reader.Stream.Position += toWrite;
-        }
-    }
-
-    public override void Write(ElfWriter writer)
-    {
-        var expectedSizeWritten = Size;
-        var startPosition = (ulong) writer.Stream.Position;
-        foreach (var elfNote in Entries)
-        {
-            ElfNative.Elf32_Nhdr nativeNote;
-                
-            var noteName = elfNote.GetName();
-            writer.Encode(out nativeNote.n_namesz, noteName == null ? 0 : ((uint) Encoding.UTF8.GetByteCount(noteName) + 1));
-            writer.Encode(out nativeNote.n_descsz, elfNote.GetDescriptorSize());
-            writer.Encode(out nativeNote.n_type, (uint)elfNote.GetNoteType().Value);
-
-            writer.Write(nativeNote);
-
-            if (noteName != null)
+            var nameLength = reader.Decode(header.n_namesz);
+            var descriptorLength = reader.Decode(header.n_descsz);
+            var namePadding = Padding(headerSize + nameLength);
+            var descriptorPadding = Padding(descriptorLength);
+            var entrySize = headerSize + nameLength + (uint)namePadding + descriptorLength + (uint)descriptorPadding;
+            if (entrySize > remaining || nameLength > Array.MaxLength || descriptorLength > Array.MaxLength)
             {
-                writer.WriteStringUTF8NullTerminated(noteName);
-                WritePaddingAlignedTo4Bytes(writer, (ulong)writer.Stream.Position - startPosition);
+                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_IncompleteNoteEntrySize, $"Note at {start} exceeds its section or the supported size.");
+                return;
             }
 
-            elfNote.WriteDescriptorInternal(writer);
-            WritePaddingAlignedTo4Bytes(writer, (ulong)writer.Stream.Position - startPosition);
-        }
+            var name = reader.ReadStringUTF8NullTerminated(nameLength);
+            var note = CreateNote(reader, name, new ElfNoteTypeEx(reader.Decode(header.n_type)));
+            note.OmitName = nameLength == 0;
+            note.NamePadding = ReadPadding(reader, namePadding);
+            note.ReadDescriptorInternal(reader, descriptorLength);
+            if (reader.Diagnostics.HasErrors) return;
+            note.DescriptorPadding = ReadPadding(reader, descriptorPadding);
+            if (reader.Position - start != entrySize)
+            {
+                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_IncompleteNoteEntrySize, $"Incorrect number of bytes consumed by note at {start}.");
+                return;
+            }
 
-        var sizeWritten = (ulong) writer.Stream.Position - startPosition;
-        Debug.Assert(expectedSizeWritten == sizeWritten);
+            Entries.Add(note);
+            remaining -= entrySize;
+        }
+        if (remaining != 0)
+        {
+            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_IncompleteNoteEntrySize, $"Incomplete note header: {remaining} bytes remaining.");
+        }
     }
 
-    private void WritePaddingAlignedTo4Bytes(ElfWriter writer, ulong offset)
+    private static byte[]? ReadPadding(ElfReader reader, int count)
     {
-        if ((offset & 3) != 0)
+        if (count == 0) return null;
+        Span<byte> padding = stackalloc byte[7];
+        padding = padding[..count];
+        reader.ReadExactly(padding);
+        return padding.ContainsAnyExcept((byte)0) ? padding.ToArray() : null;
+    }
+
+    public override unsafe void Write(ElfWriter writer)
+    {
+        var start = writer.Position;
+        foreach (var note in Entries)
         {
-            var toWrite = 4 - (int)(offset & 3);
-            for (int i = 0; i < toWrite; i++) writer.Stream.WriteByte(0);
+            var nameSize = NameSize(note);
+            var descriptorSize = note.GetDescriptorSize();
+            ElfNative.Elf32_Nhdr header;
+            writer.Encode(out header.n_namesz, nameSize);
+            writer.Encode(out header.n_descsz, descriptorSize);
+            writer.Encode(out header.n_type, (uint)note.GetNoteType().Value);
+            writer.Write(header);
+
+            if (nameSize != 0) writer.WriteStringUTF8NullTerminated(note.GetName());
+            WritePadding(writer, Padding((ulong)sizeof(ElfNative.Elf32_Nhdr) + nameSize), note.NamePadding);
+            note.WriteDescriptorInternal(writer);
+            WritePadding(writer, Padding(descriptorSize), note.DescriptorPadding);
         }
+        Debug.Assert(writer.Position - start == Size);
+    }
+
+    private static void WritePadding(ElfWriter writer, int count, byte[]? original)
+    {
+        if (original?.Length == count) writer.Write(original.AsSpan());
+        else writer.WriteZero(count);
     }
 
     private static ElfNote CreateNote(ElfReader reader, string name, ElfNoteType type)

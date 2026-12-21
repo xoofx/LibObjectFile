@@ -65,7 +65,7 @@ public sealed class ElfSegment : ElfObject
     {
         var diagnostics = context.Diagnostics;
 
-        if (OffsetCalculationMode == ElfOffsetCalculationMode.Auto)
+        if (OffsetCalculationMode == ElfOffsetCalculationMode.Auto && !Range.IsEmpty)
         {
             Position = Range.Position;
         }
@@ -78,9 +78,8 @@ public sealed class ElfSegment : ElfObject
         {
             Size = Range.Size;
 
-            // TODO: Add checks that Alignment is Power Of 2
-            var alignment = VirtualAddressAlignment == 0 ? VirtualAddressAlignment = 1 : VirtualAddressAlignment;
-            if (!BitOperations.IsPow2(alignment))
+            var alignment = VirtualAddressAlignment;
+            if (alignment != 0 && !BitOperations.IsPow2(alignment))
             {
                 diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSegmentAlignmentForLoad, $"Invalid segment alignment requirements: Alignment = {alignment} must be a power of 2");
             }

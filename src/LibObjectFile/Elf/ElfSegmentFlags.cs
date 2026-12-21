@@ -50,7 +50,7 @@ public readonly struct ElfSegmentFlags : IEquatable<ElfSegmentFlags>
 
     public override string ToString()
     {
-        return $"SegmentFlags {((ElfSegmentFlagsCore)(Value&3))} 0x{Value:X8}";
+        return $"SegmentFlags {((ElfSegmentFlagsCore)(Value & (ElfNative.PF_R | ElfNative.PF_W | ElfNative.PF_X)))} 0x{Value:X8}";
     }
 
     public static implicit operator ElfSegmentFlags(ElfSegmentFlagsCore segmentFlagsCore)

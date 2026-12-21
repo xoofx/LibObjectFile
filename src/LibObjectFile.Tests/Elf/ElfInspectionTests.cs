@@ -181,6 +181,68 @@ public class ElfInspectionTests : ElfTestBase
     }
 
     [TestMethod]
+    [DataRow(0, 0)]
+    [DataRow(0, 8)]
+    [DataRow(1, 0)]
+    [DataRow(1, 8)]
+    public void PartialLoadConflictsAreNotFileBacked(int order, int size)
+    {
+        var data = Image();
+        data.AsSpan(64, 56).CopyTo(data.AsSpan(StackHeader));
+        // A second load overlaps just the middle of DT_STRTAB with BSS or different bytes.
+        BinaryPrimitives.WriteInt64LittleEndian(data.AsSpan(StackHeader + 16), BaseAddress + Strings + 4);
+        BinaryPrimitives.WriteInt64LittleEndian(data.AsSpan(StackHeader + 32), size);
+        BinaryPrimitives.WriteInt64LittleEndian(data.AsSpan(StackHeader + 40), 8);
+        if (order != 0)
+        {
+            var temp = data.AsSpan(64, 56).ToArray();
+            data.AsSpan(StackHeader, 56).CopyTo(data.AsSpan(64));
+            temp.CopyTo(data.AsSpan(StackHeader));
+        }
+        foreach (var mode in Enum.GetValues<ElfReadMode>())
+        {
+            Assert.IsFalse(ElfFile.TryRead(data, out _, out var diagnostics, new ElfReaderOptions { ReadMode = mode }));
+            Assert.IsTrue(diagnostics.HasErrors);
+        }
+    }
+
+    [TestMethod]
+    public void EquivalentPartialMappingsAreAllowed()
+    {
+        var elf = ElfFile.Read(Image());
+        var segment = elf.Segments[3];
+        segment.Type = ElfSegmentTypeCore.Load;
+        segment.Position = Strings + 2;
+        segment.VirtualAddress = BaseAddress + segment.Position;
+        segment.Size = segment.SizeInMemory = 6;
+        Assert.IsTrue(elf.TryMapVirtualAddressToFileOffset(BaseAddress + Strings, 35, out var offset));
+        Assert.AreEqual((ulong)Strings, offset);
+        segment.SizeInMemory++;
+        Assert.IsFalse(elf.TryMapVirtualAddressToFileOffset(BaseAddress + Strings, 35, out offset));
+        Assert.AreEqual(0UL, offset);
+    }
+
+    [TestMethod]
+    [DataRow(1, 0)] // p_align = 0 on a non-empty segment
+    [DataRow(3, 144)] // nonzero p_offset on an empty segment
+    public void PreservesSegmentFields(int index, int value)
+    {
+        var bytes = Image();
+        BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(64 + index * 56 + (index == 1 ? 48 : 8)), value);
+        var elf = ElfFile.Read(bytes);
+        using var output = new MemoryStream();
+        elf.Write(output);
+        ByteArrayAssert.AreEqual(bytes, output.ToArray());
+    }
+
+    [TestMethod]
+    public void SegmentFlagsIncludeReadPermission()
+    {
+        var flags = new ElfSegmentFlags(ElfSegmentFlagsCore.Executable | ElfSegmentFlagsCore.Readable);
+        StringAssert.Contains(flags.ToString(), "Readable");
+    }
+
+    [TestMethod]
     public void AmbiguousAddressMapping()
     {
         var data = Image();

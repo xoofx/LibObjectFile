@@ -36,7 +36,7 @@ partial class ElfFile
         fileOffset = 0;
         if (size > ulong.MaxValue - virtualAddress) return false;
 
-        bool found = false;
+        ulong? mapped = null;
         foreach (var segment in Segments)
         {
             if (segment.Type != ElfSegmentTypeCore.Load || virtualAddress < segment.VirtualAddress) continue;
@@ -45,15 +45,30 @@ partial class ElfFile
             if (segment.Size > ulong.MaxValue - segment.Position) return false;
 
             var offset = segment.Position + delta;
-            if (found && offset != fileOffset)
-            {
-                fileOffset = 0;
-                return false;
-            }
-            fileOffset = offset;
-            found = true;
+            if (mapped.HasValue && offset != mapped.Value) return false;
+            mapped = offset;
         }
-        return found;
+        if (!mapped.HasValue) return false;
+
+        // A shorter PT_LOAD may still replace part of the range with different bytes or BSS.
+        if (size != 0)
+        {
+            var end = virtualAddress + size;
+            foreach (var segment in Segments)
+            {
+                if (segment.Type != ElfSegmentTypeCore.Load || segment.VirtualAddress >= end) continue;
+                var start = Math.Max(virtualAddress, segment.VirtualAddress);
+                var delta = start - segment.VirtualAddress;
+                if (delta >= segment.SizeInMemory) continue;
+                var overlap = Math.Min(end - start, segment.SizeInMemory - delta);
+                if (delta >= segment.Size || overlap > segment.Size - delta ||
+                    segment.Position > ulong.MaxValue - delta ||
+                    segment.Position + delta != mapped.Value + (start - virtualAddress)) return false;
+            }
+        }
+
+        fileOffset = mapped.Value;
+        return true;
     }
 
     private void ReadLoaderInfo(ElfReader reader)
