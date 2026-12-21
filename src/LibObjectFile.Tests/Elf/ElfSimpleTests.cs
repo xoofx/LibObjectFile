@@ -605,9 +605,11 @@ public class ElfSimpleTests : ElfTestBase
     }
 
     [TestMethod]
-    public void TestManySections()
+    [DataRow(ElfEncoding.Lsb)]
+    [DataRow(ElfEncoding.Msb)]
+    public void TestManySections(ElfEncoding encoding)
     {
-        var elf = new ElfFile(ElfArch.X86_64);
+        var elf = new ElfFile(ElfArch.X86_64) { Encoding = encoding };
         var stringTable = new ElfStringTable();
         var symbolTable = new ElfSymbolTable { Link = stringTable };
 
@@ -633,16 +635,10 @@ public class ElfSimpleTests : ElfTestBase
 
         int visibleSectionCount = elf.Sections.Count;
 
-        using (var outStream = File.OpenWrite("manysections"))
-        {
-            elf.Write(outStream);
-            outStream.Flush();
-        }
-
-        using (var inStream = File.OpenRead("manysections"))
-        {
-            elf = ElfFile.Read(inStream);
-        }
+        using var stream = new MemoryStream();
+        elf.Write(stream);
+        stream.Position = 0;
+        elf = ElfFile.Read(stream);
 
         Assert.AreEqual(visibleSectionCount, elf.Sections.Count);
         Assert.IsTrue(elf.Content[1] is ElfNullSection);

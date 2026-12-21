@@ -68,11 +68,20 @@ public static class ElfObjectFileExtensions
             return false;
         }
 
-        CopyIndentFrom(file, ident);
+        if (ident[EI_CLASS] is not (ELFCLASS32 or ELFCLASS64) ||
+            ident[EI_DATA] is not (ELFDATA2LSB or ELFDATA2MSB) ||
+            ident[EI_VERSION] != EV_CURRENT)
+        {
+            diagnostics.Error(DiagnosticId.ELF_ERR_InvalidHeaderIdentification,
+                $"Invalid ELF identification: class {ident[EI_CLASS]}, encoding {ident[EI_DATA]}, version {ident[EI_VERSION]}.");
+            return false;
+        }
+
+        CopyIdentFrom(file, ident);
         return true;
     }
 
-    internal static void CopyIndentFrom(this ElfFile file, ReadOnlySpan<byte> ident)
+    private static void CopyIdentFrom(this ElfFile file, ReadOnlySpan<byte> ident)
     {
         file.FileClass = (ElfFileClass)ident[EI_CLASS];
         file.Encoding = (ElfEncoding)ident[EI_DATA];

@@ -80,6 +80,8 @@ public abstract class ElfSection : ElfContent
     /// </remarks>
     public uint BaseTableEntrySize { get; protected set; }
 
+    internal byte[]? AdditionalHeaderData { get; set; }
+
     /// <summary>
     /// Gets the size of the table entry size of this section. Which is the sum of <see cref="BaseTableEntrySize"/> and <see cref="AdditionalTableEntrySize"/>.
     /// </summary>

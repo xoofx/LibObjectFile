@@ -5,7 +5,6 @@
 using System;
 using System.Runtime.InteropServices;
 using LibObjectFile.Collections;
-using LibObjectFile.Diagnostics;
 
 namespace LibObjectFile.Elf;
 
@@ -13,23 +12,12 @@ partial class ElfProgramHeaderTable
 {
     private unsafe void Read64(ElfReader reader)
     {
-        reader.Position = Position;
-
         var layout = reader.File.Layout;
         var programHeaderCount = layout.ProgramHeaderCount;
-
-        using var tempSpan = TempSpan<byte>.Create((int)layout.SizeOfProgramHeaderEntry, out var span);
-        if (layout.SizeOfProgramHeaderEntry < sizeof(ElfNative.Elf64_Phdr))
-        {
-            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidProgramHeaderSize, $"Invalid program header size [{layout.SizeOfProgramHeaderEntry}] for 64bits. Expecting at least [{sizeof(ElfNative.Elf64_Phdr)}]");
-            return;
-        }
-
-        AdditionalEntrySize = (uint)(layout.SizeOfProgramHeaderEntry - sizeof(ElfNative.Elf64_Phdr));
-
+        using var tempSpan = TempSpan<byte>.Create(layout.SizeOfProgramHeaderEntry, out var span);
         for (int i = 0; i < programHeaderCount; i++)
         {
-            var segment = ReadProgramHeader64(reader, i, span);
+            var segment = ReadProgramHeader64(reader, span);
             reader.File.Segments.Add(segment);
         }
 
@@ -45,14 +33,9 @@ partial class ElfProgramHeaderTable
         }
     }
 
-    private unsafe ElfSegment ReadProgramHeader64(ElfReader reader, int phdrIndex, Span<byte> buffer)
+    private unsafe ElfSegment ReadProgramHeader64(ElfReader reader, Span<byte> buffer)
     {
-        int read = reader.Read(buffer);
-        if (read != buffer.Length)
-        {
-            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_IncompleteProgramHeaderSize, $"Unable to read entirely program header [{phdrIndex}]. Not enough data (size: {reader.File.Layout.SizeOfProgramHeaderEntry}) read at offset {reader.Position} from the stream");
-        }
-
+        reader.Stream.ReadExactly(buffer);
         ref var hdr = ref MemoryMarshal.AsRef<ElfNative.Elf64_Phdr>(buffer);
 
         var additionalData = Array.Empty<byte>();

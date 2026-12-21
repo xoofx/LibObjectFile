@@ -66,20 +66,32 @@ public sealed class ElfNoteTable : ElfSection
             var nameLength = reader.Decode(nativeNote.n_namesz);
             var descriptorLength = reader.Decode(nativeNote.n_descsz);
                 
+            var payloadSize = AlignHelper.AlignUp((ulong)nameLength, 4) + AlignHelper.AlignUp((ulong)descriptorLength, 4);
+            if (payloadSize > (ulong)(sizeToRead - entrySize) || nameLength > Array.MaxLength || descriptorLength > Array.MaxLength)
+            {
+                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_IncompleteNoteEntrySize, $"Note at {noteStartOffset} exceeds its section or the supported size.");
+                return;
+            }
+
             var noteType = new ElfNoteTypeEx(reader.Decode(nativeNote.n_type));
-            var noteName = reader.ReadStringUTF8NullTerminated(nameLength);
+            var noteName = nameLength == 0 ? string.Empty : reader.ReadStringUTF8NullTerminated(nameLength);
             SkipPaddingAlignedTo4Bytes(reader, (ulong)reader.Stream.Position - startPosition);
 
             var note = CreateNote(reader, noteName, noteType);
 
             note.ReadDescriptorInternal(reader, descriptorLength);
+            if (reader.Diagnostics.HasErrors) return;
 
             SkipPaddingAlignedTo4Bytes(reader, (ulong)reader.Stream.Position - startPosition);
 
             Entries.Add(note);
 
             ulong noteEndOffset = (ulong)reader.Stream.Position;
-            sizeToRead = sizeToRead - (long)(noteEndOffset - noteStartOffset);
+            sizeToRead -= (long)(noteEndOffset - noteStartOffset);
+        }
+        if (sizeToRead != 0)
+        {
+            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_IncompleteNoteEntrySize, $"Incomplete note header: {sizeToRead} bytes remaining.");
         }
     }
 

@@ -266,7 +266,7 @@ namespace LibObjectFile.Elf
                 else
                 {
                     BaseTableEntrySize = (uint)sizeof(ElfNative.Elf32_Dyn);
-                    AdditionalTableEntrySize = (uint)(entrySize - AdditionalTableEntrySize);
+                    AdditionalTableEntrySize = 0;
                 }
             }
             else
@@ -276,7 +276,7 @@ namespace LibObjectFile.Elf
                 else
                 {
                     BaseTableEntrySize = (uint)sizeof(ElfNative.Elf64_Dyn);
-                    AdditionalTableEntrySize = (uint)(entrySize - AdditionalTableEntrySize);
+                    AdditionalTableEntrySize = 0;
                 }
             }
         }

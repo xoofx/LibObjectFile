@@ -51,9 +51,10 @@ public class ElfGnuNoteABITag : ElfGnuNote
     protected override void ReadDescriptor(ElfReader reader, uint descriptorLength)
     {
         NativeGnuNoteOS nativeGnuNote;
-        if (!reader.TryReadData((int)descriptorLength, out nativeGnuNote))
+        if (descriptorLength != GetDescriptorSize() || !reader.TryReadData((int)descriptorLength, out nativeGnuNote))
         {
             reader.Diagnostics.Error(DiagnosticId.ELF_ERR_IncompleNoteGnuAbiTag, $"The {nameof(ElfGnuNoteABITag)} is incomplete in size. Expecting: {GetDescriptorSize()} but got {descriptorLength}");
+            return;
         }
 
         OSKind = (ElfGnuNoteOSKind) reader.Decode(nativeGnuNote.OS);

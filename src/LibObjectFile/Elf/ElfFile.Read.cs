@@ -3,9 +3,6 @@
 // See the license.txt file in the project root for more information.
 
 using System;
-using System.Diagnostics;
-using System.IO;
-using System.Runtime.InteropServices;
 using LibObjectFile.Diagnostics;
 
 namespace LibObjectFile.Elf;
@@ -14,49 +11,68 @@ partial class ElfFile
 {
     public override void Read(ElfReader reader)
     {
-        if (FileClass == ElfFileClass.None)
-        {
-            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidHeaderFileClassNone, "Cannot read an ELF Class = None");
-        }
+        Content[0].Read(reader);
+        if (reader.Diagnostics.HasErrors) return;
+        Layout.TotalSize = reader.Length;
 
-        // Read the ELF header
-        var headerContent = (ElfHeaderContent)Content[0];
-        headerContent.Read(reader);
-
-        // The program header table is optional
-        if (Layout.OffsetOfProgramHeaderTable != 0)
-        {
-            var  table = new ElfProgramHeaderTable
-            {
-                Position = Layout.OffsetOfProgramHeaderTable
-            };
-            Content.Add(table);
-            table.Read(reader);
-        }
-
-        // The section header table is optional
+        // Section zero carries the extended section count, name table index and PN_XNUM.
         if (Layout.OffsetOfSectionHeaderTable != 0)
         {
-            var  table = new ElfSectionHeaderTable
-            {
-                Position = Layout.OffsetOfSectionHeaderTable
-            };
+            var table = new ElfSectionHeaderTable { Position = Layout.OffsetOfSectionHeaderTable };
             Content.Add(table);
             table.Read(reader);
+            if (reader.Diagnostics.HasErrors) return;
+        }
+        else if (Layout.SectionHeaderCount != 0 || Layout.SectionStringTableIndex != 0 || Layout.ProgramHeaderCount == ushort.MaxValue)
+        {
+            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSectionHeaderStreamOffset, "Missing section header table for section count, string table index or PN_XNUM.");
+            return;
+        }
+
+        if (Layout.OffsetOfProgramHeaderTable != 0)
+        {
+            var table = new ElfProgramHeaderTable { Position = Layout.OffsetOfProgramHeaderTable };
+            Content.Add(table);
+            table.Read(reader);
+            if (reader.Diagnostics.HasErrors) return;
+        }
+        else if (Layout.ProgramHeaderCount != 0)
+        {
+            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidProgramHeaderStreamOffset, "Nonzero program header count without a program header table.");
+            return;
         }
 
         VerifyAndFixProgramHeadersAndSections(reader);
     }
 
-  
-    private unsafe void VerifyAndFixProgramHeadersAndSections(ElfReader reader)
+    private void VerifyAndFixProgramHeadersAndSections(ElfReader reader)
     {
-        var context = new ElfVisitorContext(this, reader.Diagnostics);
+        // Check for overlapping payloads before allocating or decoding any of them.
+        var contentList = Content.UnsafeList;
+        contentList.Sort(static (left, right) =>
+        {
+            var order = left.Position.CompareTo(right.Position);
+            return order != 0 ? order : left.Index.CompareTo(right.Index);
+        });
+        ulong previousEnd = 0;
+        for (int i = 0; i < contentList.Count; i++)
+        {
+            var part = contentList[i];
+            part.Index = i;
+            if (part.Size == 0 || part is ElfSection { HasContent: false }) continue;
+            if (part.Position < previousEnd)
+            {
+                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidOverlappingSections, $"ELF content at offset {part.Position} overlaps previous content ending at {previousEnd}.");
+                return;
+            }
+            previousEnd = part.Position + part.Size;
+        }
 
         // Read the section header string table before reading the sections
         if (SectionHeaderStringTable is not null)
         {
             SectionHeaderStringTable.Read(reader);
+            if (reader.Diagnostics.HasErrors) return;
         }
 
         for (var i = 0; i < Sections.Count; i++)
@@ -108,34 +124,18 @@ partial class ElfFile
                 }
             }
 
+            if (reader.Diagnostics.HasErrors) return;
             if (section != SectionHeaderStringTable && section.HasContent)
             {
                 section.Read(reader);
+                if (reader.Diagnostics.HasErrors) return;
             }
         }
 
         foreach (var section in Sections)
         {
             section.AfterReadInternal(reader);
-        }
-
-        // Order the content per position
-        var contentList = Content.UnsafeList;
-        contentList.Sort(static (left, right) =>
-        {
-            if (left.Position == right.Position)
-            {
-                if (left is ElfSection leftSection && right is ElfSection rightSection)
-                {
-                    return leftSection.OrderInSectionHeaderTable.CompareTo(rightSection.OrderInSectionHeaderTable);
-                }
-            }
-
-            return left.Position.CompareTo(right.Position);
-        });
-        for (int i = 0; i < contentList.Count; i++)
-        {
-            contentList[i].Index = i;
+            if (reader.Diagnostics.HasErrors) return;
         }
 
         // Create missing content
@@ -147,7 +147,7 @@ partial class ElfFile
             var part = contentList[i];
             if (part is ElfSection section && !section.HasContent)
             {
-                if (section is ElfNoBitsSection noBitsSection)
+                if (i > 0 && section is ElfNoBitsSection noBitsSection)
                 {
                     noBitsSection.PositionOffsetFromPreviousContent = part.Position - contentList[i - 1].Position;
                 }
@@ -167,7 +167,7 @@ partial class ElfFile
                 i++;
             }
             
-            currentPosition += part.Size;
+            currentPosition = Math.Max(currentPosition, part.Position + part.Size);
         }
 
         if (currentPosition < endPosition)
@@ -188,7 +188,7 @@ partial class ElfFile
 
         foreach (var segment in Segments)
         {
-            if (segment.SizeInMemory == 0) continue;
+            if (segment.Type == ElfSegmentTypeCore.Null || (segment.Size == 0 && segment.SizeInMemory == 0)) continue;
 
             var startSegmentPosition = segment.Position;
             var endSegmentPosition = segment.Position + segment.Size;

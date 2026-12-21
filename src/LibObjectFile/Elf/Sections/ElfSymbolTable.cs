@@ -122,7 +122,7 @@ public sealed class ElfSymbolTable : ElfSection
         {
             ref var entry = ref entries[i];
 
-            writer.Encode(out sym.st_name, (ushort)stringTable.Resolve(entry.Name!).Index);
+            writer.Encode(out sym.st_name, stringTable.Resolve(entry.Name!).Index);
             writer.Encode(out sym.st_value, (uint)entry.Value);
             writer.Encode(out sym.st_size, (uint)entry.Size);
             sym.st_info = (byte)(((byte) entry.Bind << 4) | (byte) entry.Type);
@@ -302,7 +302,7 @@ public sealed class ElfSymbolTable : ElfSection
             else
             {
                 BaseTableEntrySize = (uint)sizeof(ElfNative.Elf32_Sym);
-                AdditionalTableEntrySize = (uint)(entrySize - AdditionalTableEntrySize);
+                AdditionalTableEntrySize = 0;
             }
         }
         else
@@ -314,7 +314,7 @@ public sealed class ElfSymbolTable : ElfSection
             else
             {
                 BaseTableEntrySize = (uint)sizeof(ElfNative.Elf64_Sym);
-                AdditionalTableEntrySize = (uint)(entrySize - AdditionalTableEntrySize);
+                AdditionalTableEntrySize = 0;
             }
         }
     }

@@ -15,6 +15,7 @@ public abstract class ElfReader : ObjectFileReaderWriter, IElfDecoder
 {
     private protected ElfReader(ElfFile file, Stream stream, ElfReaderOptions readerOptions) : base(file, stream)
     {
+        IsLittleEndian = file.Encoding == ElfEncoding.Lsb;
         Options = readerOptions;
         VisitorContext = new ElfVisitorContext(file, Diagnostics);
     }
@@ -29,6 +30,15 @@ public abstract class ElfReader : ObjectFileReaderWriter, IElfDecoder
     public ElfReaderOptions Options { get; }
 
     public override bool KeepOriginalStreamForSubStreams => Options.UseSubStream;
+
+    internal bool TryValidateRange(ulong offset, ulong size, DiagnosticId id = DiagnosticId.ELF_ERR_InvalidFileRange)
+    {
+        var length = Length;
+        if (offset <= length && size <= length - offset) return true;
+
+        Diagnostics.Error(id, $"ELF range at offset {offset} of size {size} exceeds file length {length}.");
+        return false;
+    }
 
     public bool TryResolveLink(ref ElfSectionLink link)
     {

@@ -63,11 +63,7 @@ public unsafe ref struct BatchDataReader<TData> where TData : unmanaged
         if (remaining == 0)
         {
             var sizeToRead = Math.Min(count - index, BatchSize) * sizeof(TData);
-            int read = _stream.Read(_buffer, 0, sizeToRead);
-            if (read != sizeToRead)
-            {
-                throw new EndOfStreamException($"Not enough data to read at position {_stream.Position}");
-            }
+            _stream.ReadExactly(_buffer, 0, sizeToRead);
         }
 
         ref var value = ref Unsafe.Add(ref _firstValue, remaining);

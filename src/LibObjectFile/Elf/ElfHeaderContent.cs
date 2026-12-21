@@ -2,10 +2,8 @@
 // This file is licensed under the BSD-Clause 2 license.
 // See the license.txt file in the project root for more information.
 
-using LibObjectFile.Diagnostics;
-using Microsoft.VisualBasic.FileIO;
-using System.Diagnostics;
 using System;
+using LibObjectFile.Diagnostics;
 
 namespace LibObjectFile.Elf;
 
@@ -37,25 +35,33 @@ public sealed class ElfHeaderContent : ElfContentData
         file.Layout.SizeOfElfHeader = (ushort)Size;
     }
 
-    private void ReadElfHeader(ElfReader reader)
+    private unsafe void ReadElfHeader(ElfReader reader)
     {
         var file = reader.File;
-        if (file.FileClass == ElfFileClass.Is32)
+        var is32 = file.FileClass == ElfFileClass.Is32;
+        if (is32) ReadElfHeader32(reader);
+        else ReadElfHeader64(reader);
+        if (reader.Diagnostics.HasErrors) return;
+
+        if (file.Version != ElfNative.EV_CURRENT)
         {
-            ReadElfHeader32(reader);
-        }
-        else
-        {
-            ReadElfHeader64(reader);
+            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidHeaderIdentification, $"Invalid ELF version {file.Version}.");
+            return;
         }
 
         Size = file.Layout.SizeOfElfHeader;
-        Debug.Assert(reader.Position == file.Layout.SizeOfElfHeader);
+        var headerSize = is32 ? sizeof(ElfNative.Elf32_Ehdr) : sizeof(ElfNative.Elf64_Ehdr);
+        if (Size < (ulong)headerSize || Size > reader.Length)
+        {
+            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidElfHeaderSize, $"Invalid ELF header size {Size}; expected between {headerSize} and {reader.Length} bytes.");
+            return;
+        }
 
-        //if (_sectionHeaderCount >= ElfNative.SHN_LORESERVE)
-        //{
-        //    Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSectionHeaderCount, $"Invalid number `{_sectionHeaderCount}` of section headers found from Elf Header. Must be < {ElfNative.SHN_LORESERVE}");
-        //}
+        if (Size > (ulong)headerSize)
+        {
+            file.AdditionalHeaderData = new byte[(int)Size - headerSize];
+            reader.Stream.ReadExactly(file.AdditionalHeaderData);
+        }
     }
 
     private unsafe void ReadElfHeader32(ElfReader reader)
@@ -85,24 +91,6 @@ public sealed class ElfHeaderContent : ElfContentData
         file.Layout.SizeOfSectionHeaderEntry = reader.Decode(hdr.e_shentsize);
         file.Layout.SectionHeaderCount = reader.Decode(hdr.e_shnum);
         file.Layout.SectionStringTableIndex = reader.Decode(hdr.e_shstrndx);
-
-        var sizeOfAdditionalHeaderData = file.Layout.SizeOfElfHeader - sizeof(ElfNative.Elf32_Ehdr);
-        if (sizeOfAdditionalHeaderData < 0)
-        {
-            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidElfHeaderSize, $"Invalid size of Elf header [{file.Layout.SizeOfElfHeader}] < {sizeof(ElfNative.Elf32_Ehdr)}");
-            return;
-        }
-
-        // Read any additional data
-        if (sizeOfAdditionalHeaderData > 0)
-        {
-            file.AdditionalHeaderData = new byte[sizeOfAdditionalHeaderData];
-            int read = reader.Read(file.AdditionalHeaderData);
-            if (read != sizeOfAdditionalHeaderData)
-            {
-                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_IncompleteHeader32Size, $"Unable to read entirely Elf header additional data. Not enough data (size: {file.Layout.SizeOfElfHeader})");
-            }
-        }
     }
 
     private unsafe void ReadElfHeader64(ElfReader reader)
@@ -132,27 +120,8 @@ public sealed class ElfHeaderContent : ElfContentData
         file.Layout.SizeOfSectionHeaderEntry = reader.Decode(hdr.e_shentsize);
         file.Layout.SectionHeaderCount = reader.Decode(hdr.e_shnum);
         file.Layout.SectionStringTableIndex = reader.Decode(hdr.e_shstrndx);
-
-
-        var sizeOfAdditionalHeaderData = file.Layout.SizeOfElfHeader - sizeof(ElfNative.Elf64_Ehdr);
-        if (sizeOfAdditionalHeaderData < 0)
-        {
-            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidElfHeaderSize, $"Invalid size of Elf header [{file.Layout.SizeOfElfHeader}] < {sizeof(ElfNative.Elf64_Ehdr)}");
-            return;
-        }
-
-        // Read any additional data
-        if (sizeOfAdditionalHeaderData > 0)
-        {
-            file.AdditionalHeaderData = new byte[sizeOfAdditionalHeaderData];
-            int read = reader.Read(file.AdditionalHeaderData);
-            if (read != sizeOfAdditionalHeaderData)
-            {
-                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_IncompleteHeader64Size, $"Unable to read entirely Elf header additional data. Not enough data (size: {file.Layout.SizeOfElfHeader})");
-            }
-        }
     }
-    
+
     private void WriteHeader(ElfWriter writer)
     {
         var file = writer.File;
@@ -187,7 +156,7 @@ public sealed class ElfHeaderContent : ElfContentData
         // program headers
         writer.Encode(out hdr.e_phoff, (uint)file.Layout.OffsetOfProgramHeaderTable);
         writer.Encode(out hdr.e_phentsize, file.Layout.SizeOfProgramHeaderEntry);
-        writer.Encode(out hdr.e_phnum, (ushort)file.Segments.Count);
+        writer.Encode(out hdr.e_phnum, (ushort)Math.Min(file.Segments.Count, ushort.MaxValue));
 
         // entries for sections
         writer.Encode(out hdr.e_shoff, (uint)file.Layout.OffsetOfSectionHeaderTable);
@@ -215,7 +184,7 @@ public sealed class ElfHeaderContent : ElfContentData
         // program headers
         writer.Encode(out hdr.e_phoff, file.Layout.OffsetOfProgramHeaderTable);
         writer.Encode(out hdr.e_phentsize, file.Layout.SizeOfProgramHeaderEntry);
-        writer.Encode(out hdr.e_phnum, (ushort)file.Segments.Count);
+        writer.Encode(out hdr.e_phnum, (ushort)Math.Min(file.Segments.Count, ushort.MaxValue));
 
         // entries for sections
         writer.Encode(out hdr.e_shoff, file.Layout.OffsetOfSectionHeaderTable);

@@ -3,7 +3,6 @@
 // See the license.txt file in the project root for more information.
 
 using System;
-using System.Buffers;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -268,10 +267,10 @@ public sealed partial class ElfFile : ElfObject, IEnumerable<ElfContent>
             diagnostics.Error(DiagnosticId.ELF_ERR_InvalidHeaderFileClassNone, $"Cannot compute the layout with an {nameof(ElfFile)} having a {nameof(FileClass)} == {ElfFileClass.None}");
         }
 
-        if (_sections.Count >= ElfNative.SHN_LORESERVE &&
-            Sections[0] is not ElfNullSection)
+        if ((_sections.Count >= ElfNative.SHN_LORESERVE || Segments.Count >= ushort.MaxValue) &&
+            (Sections.Count == 0 || Sections[0] is not ElfNullSection))
         {
-            diagnostics.Error(DiagnosticId.ELF_ERR_MissingNullSection, $"Section count is higher than SHN_LORESERVE ({ElfNative.SHN_LORESERVE}) but the first section is not a NULL section");
+            diagnostics.Error(DiagnosticId.ELF_ERR_MissingNullSection, "Extended section or program header counts require a null section at index zero.");
         }
 
         foreach (var segment in _segments)
@@ -342,7 +341,7 @@ public sealed partial class ElfFile : ElfObject, IEnumerable<ElfContent>
 
             if (content is ElfNoBitsSection noBitsSection)
             {
-                content.Position = contentList[i-1].Position + noBitsSection.PositionOffsetFromPreviousContent;
+                content.Position = (i > 0 ? contentList[i - 1].Position : 0) + noBitsSection.PositionOffsetFromPreviousContent;
             }
             else
             {
@@ -363,7 +362,7 @@ public sealed partial class ElfFile : ElfObject, IEnumerable<ElfContent>
             if (content is ElfSectionHeaderTable sectionHeaderTable && Sections.Count > 0)
             {
                 Layout.OffsetOfSectionHeaderTable = content.Position;
-                Layout.SizeOfSectionHeaderEntry = FileClass == ElfFileClass.Is32 ? (ushort)sizeof(ElfNative.Elf32_Shdr) : (ushort)sizeof(ElfNative.Elf64_Shdr);
+                Layout.SizeOfSectionHeaderEntry = sectionHeaderTable.EntrySize;
                 sectionHeaderTableFoundAndUpdated = true;
             }
 
@@ -479,53 +478,15 @@ public sealed partial class ElfFile : ElfObject, IEnumerable<ElfContent>
     {
         if (stream == null) throw new ArgumentNullException(nameof(stream));
 
-        var ident = ArrayPool<byte>.Shared.Rent(EI_NIDENT);
+        Span<byte> ident = stackalloc byte[EI_NIDENT];
+        var startPosition = stream.Position;
+        var length = stream.ReadAtLeast(ident, EI_NIDENT, throwOnEndOfStream: false);
+        stream.Position = startPosition;
         encoding = ElfEncoding.None;
-        try
-        {
-            var startPosition = stream.Position;
-            var length = stream.Read(ident, 0, EI_NIDENT);
-            stream.Position = startPosition;
+        if (length != EI_NIDENT || ident[EI_MAG0] != ELFMAG0 || !ident[1..4].SequenceEqual("ELF"u8)) return false;
 
-            if (length == EI_NIDENT && (ident[EI_MAG0] == ELFMAG0 && ident[EI_MAG1] == ELFMAG1 && ident[EI_MAG2] == ELFMAG2 && ident[EI_MAG3] == ELFMAG3))
-            {
-                encoding = (ElfEncoding)ident[EI_DATA];
-                return true;
-            }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(ident);
-        }
-
-        return false;
-    }
-
-    private static bool TryReadElfObjectFileHeader(Stream stream, [NotNullWhen(true)] out ElfFile? file)
-    {
-        if (stream == null) throw new ArgumentNullException(nameof(stream));
-
-        var ident = ArrayPool<byte>.Shared.Rent(EI_NIDENT);
-        file = null;
-        try
-        {
-            var startPosition = stream.Position;
-            var length = stream.Read(ident, 0, EI_NIDENT);
-            stream.Position = startPosition;
-
-            if (length == EI_NIDENT && (ident[EI_MAG0] == ELFMAG0 && ident[EI_MAG1] == ELFMAG1 && ident[EI_MAG2] == ELFMAG2 && ident[EI_MAG3] == ELFMAG3))
-            {
-                file =new ElfFile(false);
-                file.CopyIndentFrom(ident);
-                return true;
-            }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(ident);
-        }
-
-        return false;
+        encoding = (ElfEncoding)ident[EI_DATA];
+        return true;
     }
 
     /// <summary>
@@ -555,18 +516,30 @@ public sealed partial class ElfFile : ElfObject, IEnumerable<ElfContent>
     {
         if (stream == null) throw new ArgumentNullException(nameof(stream));
 
-        if (!TryReadElfObjectFileHeader(stream, out objectFile))
+        Span<byte> ident = stackalloc byte[EI_NIDENT];
+        stream.Position = 0;
+        var length = stream.ReadAtLeast(ident, EI_NIDENT, throwOnEndOfStream: false);
+        var file = new ElfFile(false);
+        diagnostics = new DiagnosticBag();
+        if (!file.TryCopyIdentFrom(ident[..length], diagnostics))
         {
-            diagnostics = new DiagnosticBag();
-            diagnostics.Error(DiagnosticId.ELF_ERR_InvalidHeaderMagic, "ELF magic header not found");
+            objectFile = null;
             return false;
         }
 
+        objectFile = file;
         options ??= new ElfReaderOptions();
         var reader = ElfReader.Create(objectFile, stream, options);
         diagnostics = reader.Diagnostics;
 
-        objectFile.Read(reader);
+        try
+        {
+            objectFile.Read(reader);
+        }
+        catch (EndOfStreamException)
+        {
+            diagnostics.Error(DiagnosticId.ELF_ERR_InvalidFileRange, $"Unexpected end of ELF data at offset {reader.Position}.");
+        }
 
         return !reader.Diagnostics.HasErrors;
     }

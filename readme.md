@@ -52,7 +52,7 @@ elf.Write(outStream);
     - Note Table
     - Dynamic Linking Table (`SHT_DYNAMIC`)
     - Other sections fallback to `ElfCustomSection`
-  - Program headers with or without sections
+  - Program headers with or without sections, extended header counts and section indices
   - `ElfFile.AddNeededLibrary` injects a `DT_NEEDED` dependency into an existing image without moving any section (address-preserving, `patchelf`-style)
   - Print with `readelf` similar output
 - Good support for the **Mach-O file format**:

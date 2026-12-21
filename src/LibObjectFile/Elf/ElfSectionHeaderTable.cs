@@ -15,6 +15,9 @@ namespace LibObjectFile.Elf;
 public sealed partial class ElfSectionHeaderTable : ElfContentData
 {
     private bool _is32;
+    private ushort _additionalEntrySize;
+
+    internal ushort EntrySize => (ushort)(EntrySizeOf + _additionalEntrySize);
 
     public unsafe ElfSectionHeaderTable()
     {
@@ -22,68 +25,83 @@ public sealed partial class ElfSectionHeaderTable : ElfContentData
 
     protected override void UpdateLayoutCore(ElfVisitorContext context)
     {
-        Size = (ulong)(Parent!.Sections.Count * EntrySizeOf);
+        Size = (ulong)Parent!.Sections.Count * EntrySize;
     }
 
     public override unsafe void Read(ElfReader reader)
     {
-        reader.Position = Position;
-
         var layout = reader.File.Layout;
-        using var tempSpan = TempSpan<byte>.Create((int)layout.SizeOfSectionHeaderEntry, out var span);
-        if (layout.SizeOfSectionHeaderEntry < EntrySizeOf)
+        var stride = layout.SizeOfSectionHeaderEntry;
+        if (stride < EntrySizeOf)
         {
-            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidProgramHeaderSize, $"Invalid program header size [{layout.SizeOfSectionHeaderEntry}] for {reader.File.FileClass} bit. Expecting at least [{EntrySizeOf}]");
+            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSectionHeaderSize, $"Invalid section header size {stride}; expected at least {EntrySizeOf} bytes.");
             return;
         }
 
-        int i = 0;
-        var sectionHeaderCount = reader.File.Layout.SectionHeaderCount;
-        if (sectionHeaderCount == 0)
-        {
-            var nullSection = ReadSectionTableEntryWrap(reader, 0, span);
+        if (!reader.TryValidateRange(Position, stride, DiagnosticId.ELF_ERR_InvalidSectionHeaderStreamOffset)) return;
+        _additionalEntrySize = (ushort)(stride - EntrySizeOf);
+        reader.Position = Position;
+        using var tempSpan = TempSpan<byte>.Create(stride, out var span);
+        var first = ReadSectionTableEntryWrap(reader, 0, span);
+        if (reader.Diagnostics.HasErrors) return;
 
-            if (nullSection.Size >= uint.MaxValue)
+        if (layout.SectionHeaderCount == 0)
+        {
+            if (first.Size == 0 || first.Size > (ulong)Array.MaxLength)
             {
-                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSectionHeaderCount, $"Extended section count [{nullSection.Size}] exceeds {uint.MaxValue}");
+                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSectionHeaderCount, $"Invalid extended section count {first.Size}.");
                 return;
             }
 
-            reader.File.Layout.SectionHeaderCount = sectionHeaderCount = (uint)nullSection.Size;
-
-            if (reader.File.Layout.SectionStringTableIndex == ElfNative.SHN_XINDEX)
-            {
-                reader.File.Layout.SectionStringTableIndex = (uint)nullSection.Link.SpecialIndex;
-            }
-
-            nullSection.Size = 0;
-            nullSection.Link = default;
-
-            reader.File.Content.Add(nullSection);
-            i = 1;
+            layout.SectionHeaderCount = (uint)first.Size;
+            first.Size = 0;
+        }
+        if (layout.SectionStringTableIndex == ElfNative.SHN_XINDEX)
+        {
+            layout.SectionStringTableIndex = (uint)first.Link.SpecialIndex;
+            first.Link = default;
+        }
+        if (layout.ProgramHeaderCount == ushort.MaxValue)
+        {
+            layout.ProgramHeaderCount = (uint)first.Info.SpecialIndex;
+            first.Info = default;
         }
 
-        for (; i < sectionHeaderCount; i++)
+        Size = (ulong)layout.SectionHeaderCount * stride;
+        if (!reader.TryValidateRange(Position, Size, DiagnosticId.ELF_ERR_InvalidSectionHeaderStreamOffset)) return;
+        reader.File.Content.Add(first);
+        for (uint i = 1; i < layout.SectionHeaderCount; i++)
         {
-            var section = ReadSectionTableEntryWrap(reader, (uint)i, span);
+            var section = ReadSectionTableEntryWrap(reader, i, span);
+            if (reader.Diagnostics.HasErrors) return;
+            if (section.HasContent && !reader.TryValidateRange(section.Position, section.Size)) return;
+            if (section is ElfSymbolTable or ElfDynamicLinkingTable or ElfRelocationTable or ElfSymbolTableSectionHeaderIndices)
+            {
+                var entrySize = section.TableEntrySize;
+                if (entrySize == 0 || section.Size % entrySize != 0 || section.Size / entrySize > (ulong)Array.MaxLength)
+                {
+                    reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSectionEntrySize,
+                        $"Section {i} of size {section.Size} is not a representable table of {entrySize}-byte entries.");
+                    return;
+                }
+            }
             reader.File.Content.Add(section);
         }
 
-        UpdateLayoutCore(reader);
+        if (layout.SectionStringTableIndex != 0 && reader.File.SectionHeaderStringTable is null)
+        {
+            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_SectionHeaderStringTableNotFound, $"Invalid section name string table index {layout.SectionStringTableIndex}.");
+        }
     }
 
-    private unsafe ElfSection ReadSectionTableEntryWrap(ElfReader reader, uint sectionIndex, Span<byte> buffer)
+    private ElfSection ReadSectionTableEntryWrap(ElfReader reader, uint sectionIndex, Span<byte> buffer)
     {
-        int read = reader.Read(buffer);
-        if (read != buffer.Length)
-        {
-            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_IncompleteSessionHeaderSize,
-                $"Unable to read entirely section header [{sectionIndex}]. Not enough data (size: {reader.File.Layout.SizeOfProgramHeaderEntry}) read at offset {reader.Position} from the stream");
-        }
-
+        reader.Stream.ReadExactly(buffer);
         var section = _is32
             ? DecodeSectionTableEntry32(reader, sectionIndex, buffer)
             : DecodeSectionTableEntry64(reader, sectionIndex, buffer);
+
+        if (_additionalEntrySize > 0) section.AdditionalHeaderData = buffer[EntrySizeOf..].ToArray();
 
         if (sectionIndex == 0 && section.Type != ElfSectionType.Null)
         {
@@ -95,7 +113,7 @@ public sealed partial class ElfSectionHeaderTable : ElfContentData
 
     public override unsafe void Write(ElfWriter writer)
     {
-        using var tempSpan = TempSpan<byte>.Create((int)EntrySizeOf, out var span);
+        using var tempSpan = TempSpan<byte>.Create(EntrySize, out var span);
 
         var sections = Parent!.Sections;
         delegate*<ElfWriter, ElfSection, Span<byte>, void> encodeSectionTableEntry = _is32 ? &EncodeSectionTableEntry32 : &EncodeSectionTableEntry64;
@@ -103,6 +121,12 @@ public sealed partial class ElfSectionHeaderTable : ElfContentData
         {
             var section = sections[i];
             encodeSectionTableEntry(writer, section, span);
+            if (_additionalEntrySize > 0)
+            {
+                var extra = span[EntrySizeOf..];
+                extra.Clear();
+                sections[i].AdditionalHeaderData?.AsSpan().CopyTo(extra);
+            }
             writer.Write(span);
         }
     }
@@ -113,6 +137,13 @@ public sealed partial class ElfSectionHeaderTable : ElfContentData
         var elf = (ElfFile)parent;
         _is32 = elf.FileClass == ElfFileClass.Is32;
         FileAlignment = _is32 ? 4u : 8u;
+    }
+
+    private static ElfSectionLink DecodeLink(ElfReader reader, uint value)
+    {
+        if (value <= int.MaxValue) return new ElfSectionLink((int)value);
+        reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidResolvedLink, $"Section link or info {value} exceeds the supported range.");
+        return default;
     }
 
     private static ElfSection CreateElfSection(ElfReader reader, uint sectionIndex, ElfSectionType sectionType)
@@ -144,12 +175,6 @@ public sealed partial class ElfSectionHeaderTable : ElfContentData
     {
         ref var rawSection = ref MemoryMarshal.AsRef<ElfNative.Elf32_Shdr>(buffer);
 
-        var additionalData = Array.Empty<byte>();
-        if (buffer.Length > sizeof(ElfNative.Elf32_Shdr))
-        {
-            additionalData = buffer.Slice(sizeof(ElfNative.Elf32_Shdr)).ToArray();
-        }
-
         var sectionType = (ElfSectionType)reader.Decode(rawSection.sh_type);
         var section = CreateElfSection(reader, sectionIndex, sectionType);
 
@@ -158,8 +183,8 @@ public sealed partial class ElfSectionHeaderTable : ElfContentData
         section.VirtualAddress = reader.Decode(rawSection.sh_addr);
         section.Position = reader.Decode(rawSection.sh_offset);
         section.VirtualAddressAlignment = reader.Decode(rawSection.sh_addralign);
-        section.Link = new ElfSectionLink((int)reader.Decode(rawSection.sh_link));
-        section.Info = new ElfSectionLink((int)reader.Decode(rawSection.sh_info));
+        section.Link = DecodeLink(reader, reader.Decode(rawSection.sh_link));
+        section.Info = DecodeLink(reader, reader.Decode(rawSection.sh_info));
         section.Size = reader.Decode(rawSection.sh_size);
         section.InitializeEntrySizeFromRead(reader.Diagnostics, reader.Decode(rawSection.sh_entsize), true);
 
@@ -185,7 +210,8 @@ public sealed partial class ElfSectionHeaderTable : ElfContentData
             writer.Encode(out rawSection.sh_size, (uint)section.Size);
             writer.Encode(out rawSection.sh_link, (uint)section.Link.GetIndex());
         }
-        writer.Encode(out rawSection.sh_info, (uint)section.Info.GetIndex());
+        writer.Encode(out rawSection.sh_info, section.SectionIndex == 0 && writer.File.Segments.Count >= ushort.MaxValue
+            ? (uint)writer.File.Segments.Count : (uint)section.Info.GetIndex());
         writer.Encode(out rawSection.sh_addralign, (uint)section.VirtualAddressAlignment);
         writer.Encode(out rawSection.sh_entsize, (uint)section.TableEntrySize);
     }
@@ -202,8 +228,8 @@ public sealed partial class ElfSectionHeaderTable : ElfContentData
         section.VirtualAddress = reader.Decode(rawSection.sh_addr);
         section.Position = reader.Decode(rawSection.sh_offset);
         section.VirtualAddressAlignment = reader.Decode(rawSection.sh_addralign);
-        section.Link = new ElfSectionLink((int)reader.Decode(rawSection.sh_link));
-        section.Info = new ElfSectionLink((int)reader.Decode(rawSection.sh_info));
+        section.Link = DecodeLink(reader, reader.Decode(rawSection.sh_link));
+        section.Info = DecodeLink(reader, reader.Decode(rawSection.sh_info));
         section.Size = reader.Decode(rawSection.sh_size);
         section.InitializeEntrySizeFromRead(reader.Diagnostics, reader.Decode(rawSection.sh_entsize), false);
 
@@ -231,7 +257,8 @@ public sealed partial class ElfSectionHeaderTable : ElfContentData
             writer.Encode(out rawSection.sh_size, section.Size);
             writer.Encode(out rawSection.sh_link, (uint)section.Link.GetIndex());
         }
-        writer.Encode(out rawSection.sh_info, (uint)section.Info.GetIndex());
+        writer.Encode(out rawSection.sh_info, section.SectionIndex == 0 && writer.File.Segments.Count >= ushort.MaxValue
+            ? (uint)writer.File.Segments.Count : (uint)section.Info.GetIndex());
         writer.Encode(out rawSection.sh_addralign, section.VirtualAddressAlignment);
         writer.Encode(out rawSection.sh_entsize, section.TableEntrySize);
     }

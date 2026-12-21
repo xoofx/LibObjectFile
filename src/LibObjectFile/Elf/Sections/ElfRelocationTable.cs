@@ -208,7 +208,7 @@ public sealed class ElfRelocationTable : ElfSection
             {
                 ref var entry = ref entries[i];
 
-                writer.Encode(out rel.r_offset, (uint)entry.Offset);
+                writer.Encode(out rel.r_offset, entry.Offset);
                 ulong r_info = entry.Info64;
                 writer.Encode(out rel.r_info, r_info);
 
@@ -269,9 +269,9 @@ public sealed class ElfRelocationTable : ElfSection
                 diagnostics.Error(DiagnosticId.ELF_ERR_InvalidRelocationEntryArch, $"Invalid Arch `{entry.Type.Arch}` for relocation entry {i} in section [{Index}] `{nameof(ElfRelocationTable)}`. The arch doesn't match the arch `{Parent.Arch}`", this);
             }
 
-            if (symbolTable != null && entry.SymbolIndex > (uint)symbolTable.Entries.Count)
+            if (symbolTable != null && entry.SymbolIndex >= (uint)symbolTable.Entries.Count)
             {
-                diagnostics.Error(DiagnosticId.ELF_ERR_InvalidRelocationSymbolIndex, $"Out of range symbol index `{entry.SymbolIndex}` (max: {symbolTable.Entries.Count + 1} from symbol table {symbolTable}) for relocation entry {i} in section [{Index}] `{nameof(ElfRelocationTable)}`", this);
+                diagnostics.Error(DiagnosticId.ELF_ERR_InvalidRelocationSymbolIndex, $"Out of range symbol index `{entry.SymbolIndex}` (max: {symbolTable.Entries.Count - 1} from symbol table {symbolTable}) for relocation entry {i} in section [{Index}] `{nameof(ElfRelocationTable)}`", this);
             }
         }
     }

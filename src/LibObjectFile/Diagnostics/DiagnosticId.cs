@@ -79,6 +79,12 @@ public enum DiagnosticId
     ELF_ERR_InvalidSectionEntrySize = 166,
     ELF_ERR_MissingSectionHeaderTable = 167,
     ELF_ERR_MissingSectionHeaderTableSection = 168,
+    /// <summary>Invalid ELF class, byte order or version.</summary>
+    ELF_ERR_InvalidHeaderIdentification = 169,
+    /// <summary>Invalid size of a section header.</summary>
+    ELF_ERR_InvalidSectionHeaderSize = 170,
+    /// <summary>A range extends outside the input stream.</summary>
+    ELF_ERR_InvalidFileRange = 171,
     
     AR_ERR_InvalidMagicLength = 1000,
     AR_ERR_MagicNotFound = 1001,

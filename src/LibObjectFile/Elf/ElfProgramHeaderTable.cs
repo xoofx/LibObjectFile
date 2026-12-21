@@ -19,8 +19,21 @@ public sealed partial class ElfProgramHeaderTable : ElfContentData
 
     public uint AdditionalEntrySize { get; set; }
 
-    public override void Read(ElfReader reader)
+    public override unsafe void Read(ElfReader reader)
     {
+        var layout = reader.File.Layout;
+        var entrySize = _is32 ? sizeof(ElfNative.Elf32_Phdr) : sizeof(ElfNative.Elf64_Phdr);
+        if (layout.SizeOfProgramHeaderEntry < entrySize || layout.ProgramHeaderCount == 0)
+        {
+            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidProgramHeaderSize,
+                $"Invalid program header table: {layout.ProgramHeaderCount} entries of {layout.SizeOfProgramHeaderEntry} bytes, expected at least {entrySize} bytes each.");
+            return;
+        }
+        if (!reader.TryValidateRange(Position, (ulong)layout.ProgramHeaderCount * layout.SizeOfProgramHeaderEntry,
+            DiagnosticId.ELF_ERR_InvalidProgramHeaderStreamOffset)) return;
+
+        reader.Position = Position;
+        AdditionalEntrySize = (uint)(layout.SizeOfProgramHeaderEntry - entrySize);
         if (_is32)
         {
             Read32(reader);
@@ -28,6 +41,19 @@ public sealed partial class ElfProgramHeaderTable : ElfContentData
         else
         {
             Read64(reader);
+        }
+
+        foreach (var segment in reader.File.Segments)
+        {
+            if (segment.Type == ElfSegmentTypeCore.Null) continue;
+            if (!reader.TryValidateRange(segment.Position, segment.Size, DiagnosticId.ELF_ERR_InvalidSegmentRange)) continue;
+            if (segment.SizeInMemory > ulong.MaxValue - segment.VirtualAddress ||
+                (_is32 && segment.VirtualAddress + segment.SizeInMemory > 1UL << 32) ||
+                (segment.Type == ElfSegmentTypeCore.Load && segment.Size > segment.SizeInMemory))
+            {
+                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSegmentRange,
+                    $"Invalid memory range of segment {segment.Index}: address {segment.VirtualAddress}, memory size {segment.SizeInMemory}, file size {segment.Size}.");
+            }
         }
     }
 

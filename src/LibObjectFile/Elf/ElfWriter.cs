@@ -14,6 +14,7 @@ public abstract class ElfWriter : ObjectFileReaderWriter, IElfEncoder
 {
     private protected ElfWriter(ElfFile file, Stream stream) : base(file, stream)
     {
+        IsLittleEndian = file.Encoding == ElfEncoding.Lsb;
     }
 
     public new ElfFile File => (ElfFile)base.File;

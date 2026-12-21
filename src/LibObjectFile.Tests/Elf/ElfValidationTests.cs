@@ -1,0 +1,230 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// This file is licensed under the BSD-Clause 2 license.
+// See the license.txt file in the project root for more information.
+
+using System;
+using System.Buffers.Binary;
+using System.IO;
+using System.Linq;
+using LibObjectFile.Diagnostics;
+using LibObjectFile.Elf;
+
+namespace LibObjectFile.Tests.Elf;
+
+[TestClass]
+public class ElfValidationTests : ElfTestBase
+{
+    // Offsets and indices from llvm-readelf -h -l -S Elf/helloworld (ELF64 LSB).
+    private const int SectionHeaders = 0x36a0;
+    private const int Load = 64 + 2 * 56;
+    private const int DynSym = SectionHeaders + 6 * 64;
+    private const int Rela = SectionHeaders + 10 * 64;
+    private const int Dynamic = SectionHeaders + 23 * 64;
+    private const int SymTab = SectionHeaders + 28 * 64;
+
+    private byte[] Sample() => File.ReadAllBytes(GetFile("helloworld"));
+
+    private static void Reject(byte[] data)
+    {
+        foreach (var useSubStream in new[] { false, true })
+        {
+            using var stream = new MemoryStream(data);
+            Assert.IsFalse(ElfFile.TryRead(stream, out _, out var diagnostics, new ElfReaderOptions { UseSubStream = useSubStream }));
+            Assert.IsTrue(diagnostics.HasErrors);
+        }
+    }
+
+    [TestMethod]
+    public void TruncatedHeaders()
+    {
+        var data = Sample();
+        for (var length = 0; length < 64; length++) Reject(data[..length]);
+        Reject(data[..^1]);
+        data.AsSpan(40, 8).Clear();
+        data.AsSpan(60, 4).Clear();
+        Reject(data[..(64 + 13 * 56 - 1)]);
+    }
+
+    [TestMethod]
+    [DataRow(4, 0)]
+    [DataRow(4, 3)]
+    [DataRow(5, 0)]
+    [DataRow(5, 3)]
+    [DataRow(6, 0)]
+    [DataRow(6, 2)]
+    [DataRow(20, 0)]
+    [DataRow(20, 2)]
+    [DataRow(52, 63)]
+    [DataRow(52, 65535)]
+    [DataRow(54, 0)]
+    [DataRow(54, 55)]
+    [DataRow(58, 0)]
+    [DataRow(58, 63)]
+    [DataRow(62, 31)]
+    [DataRow(62, 1)]
+    public void InvalidHeader(int offset, int value)
+    {
+        var data = Sample();
+        if (offset < 16) data[offset] = (byte)value;
+        else BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(offset), (ushort)value);
+        Reject(data);
+    }
+
+    [TestMethod]
+    [DataRow(32, -1)]
+    [DataRow(40, -1)]
+    [DataRow(32, 0)]
+    [DataRow(40, 0)]
+    [DataRow(32, SectionHeaders + 30 * 64)]
+    [DataRow(40, SectionHeaders + 1)]
+    [DataRow(Load + 8, -1)]
+    [DataRow(Load + 8, SectionHeaders + 30 * 64)]
+    [DataRow(Load + 16, -1)]
+    [DataRow(Load + 32, -1)]
+    [DataRow(Load + 40, 0)]
+    [DataRow(Load + 40, 1)]
+    [DataRow(DynSym + 24, -1)]
+    [DataRow(DynSym + 32, 167)]
+    [DataRow(DynSym + 56, 1)]
+    [DataRow(DynSym + 56, 0)]
+    [DataRow(DynSym + 40, -1)]
+    [DataRow(SymTab + 32, 25)]
+    [DataRow(SymTab + 56, 0)]
+    [DataRow(Rela + 32, -1)]
+    [DataRow(Rela + 32, 191)]
+    [DataRow(Rela + 56, 16)]
+    [DataRow(Dynamic + 32, 495)]
+    [DataRow(Dynamic + 32, -1)]
+    [DataRow(Dynamic + 56, 1)]
+    public void InvalidRangeOrTable(int offset, int value)
+    {
+        var data = Sample();
+        BinaryPrimitives.WriteInt64LittleEndian(data.AsSpan(offset), value);
+        Reject(data);
+    }
+
+    [TestMethod]
+    public void InvalidRelTable()
+    {
+        var data = Sample();
+        data[Rela + 4] = (byte)ElfSectionType.Relocation;
+        data[Rela + 56] = 16;
+        data[Rela + 32] = 17;
+        Reject(data);
+        BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(Rela + 32), 0x40000000);
+        Reject(data);
+    }
+
+    [TestMethod]
+    public void ExtendedCounts()
+    {
+        var data = Sample();
+        data[60] = 0;
+        data[SectionHeaders + 32] = 31;
+        data[62] = data[63] = 0xff;
+        data[SectionHeaders + 40] = 30;
+        data[56] = data[57] = 0xff;
+        data[SectionHeaders + 44] = 13;
+        var elf = ElfFile.Read(new MemoryStream(data));
+        Assert.AreEqual(31, elf.Sections.Count);
+        Assert.AreEqual(13, elf.Segments.Count);
+        Assert.AreEqual(".dynsym", elf.Sections[6].Name.Value);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(SectionHeaders + 32), int.MaxValue);
+        Reject(data);
+        data.AsSpan(40, 8).Clear();
+        data.AsSpan(60, 4).Clear();
+        Reject(data);
+    }
+
+    [TestMethod]
+    [DataRow(0x338, -1)]
+    [DataRow(0x33c, -1)]
+    [DataRow(0x390, 0)]
+    [DataRow(0x390, 15)]
+    public void InvalidNote(int offset, int value)
+    {
+        var data = Sample();
+        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(offset), value);
+        Reject(data);
+    }
+
+    [TestMethod]
+    public void ExtendedSectionHeaderStrideRoundTrips()
+    {
+        var input = Sample();
+        using var extended = new MemoryStream();
+        input[58] = 72;
+        extended.Write(input.AsSpan(0, SectionHeaders));
+        for (int i = 0; i < 31; i++)
+        {
+            extended.Write(input.AsSpan(SectionHeaders + i * 64, 64));
+            extended.Write(BitConverter.GetBytes((long)i));
+        }
+        extended.Position = 0;
+        var elf = ElfFile.Read(extended);
+        using var output = new MemoryStream();
+        elf.Write(output);
+        CollectionAssert.AreEqual(extended.ToArray(), output.ToArray());
+    }
+
+    [TestMethod]
+    public void OverlappingSections()
+    {
+        var data = Sample();
+        // Move .rela.dyn into .dynsym without changing either table's stride.
+        BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(Rela + 24), 0x3d8);
+        Reject(data);
+    }
+
+    [TestMethod]
+    [DataRow(ElfEncoding.Lsb)]
+    [DataRow(ElfEncoding.Msb)]
+    public void SymbolAndRelocationWidths(ElfEncoding encoding)
+    {
+        var elf = new ElfFile(ElfArch.I386) { Encoding = encoding };
+        var strings = new ElfStringTable();
+        strings.GetOrCreateString(new string('x', 65536));
+        var symbols = new ElfSymbolTable(false) { Link = strings };
+        symbols.Entries.Add(new ElfSymbol { Name = "large-index", Bind = ElfSymbolBind.Global });
+        elf.Add(strings);
+        elf.Add(symbols);
+        elf.Add(new ElfSectionHeaderStringTable());
+        elf.Add(new ElfSectionHeaderTable());
+        using var output = new MemoryStream();
+        elf.Write(output);
+        output.Position = 0;
+        var entry = ElfFile.Read(output).Sections.OfType<ElfSymbolTable>().Single().Entries[1];
+        Assert.AreEqual(65538u, entry.Name.Index);
+        Assert.AreEqual("large-index", entry.Name.Value);
+
+        elf = new ElfFile(ElfArch.X86_64) { Encoding = encoding };
+        strings = new ElfStringTable();
+        symbols = new ElfSymbolTable(false) { Link = strings };
+        var relocations = new ElfRelocationTable(false) { Link = symbols, Name = ".rel" };
+        relocations.Entries.Add(new ElfRelocation(0x1_0000_0040, new ElfRelocationType(elf.Arch, 1), 0, 0));
+        elf.Add(strings);
+        elf.Add(symbols);
+        elf.Add(relocations);
+        elf.Add(new ElfSectionHeaderStringTable());
+        elf.Add(new ElfSectionHeaderTable());
+        output.SetLength(0);
+        elf.Write(output);
+        output.Position = 0;
+        var relocation = ElfFile.Read(output).Sections.OfType<ElfRelocationTable>().Single().Entries.Single();
+        Assert.AreEqual(0x1_0000_0040UL, relocation.Offset);
+    }
+
+    [TestMethod]
+    public void OnePastLastRelocationSymbol()
+    {
+        var elf = LoadElf("helloworld");
+        var table = elf.Sections.OfType<ElfRelocationTable>().First();
+        var symbolCount = ((ElfSymbolTable)table.Link.Section!).Entries.Count;
+        var relocation = table.Entries[0];
+        relocation.SymbolIndex = (uint)symbolCount;
+        table.Entries[0] = relocation;
+        var diagnostics = new DiagnosticBag();
+        elf.Verify(diagnostics);
+        Assert.IsTrue(diagnostics.Messages.Any(m => m.Id == DiagnosticId.ELF_ERR_InvalidRelocationSymbolIndex));
+    }
+}

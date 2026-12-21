@@ -26,12 +26,18 @@ public class ElfGnuNoteBuildId : ElfGnuNote
             BuildId.Position = 0;
             var length = (int)BuildId.Length;
             var buffer = ArrayPool<byte>.Shared.Rent(length);
-            length = BuildId.Read(buffer, 0, length);
-            BuildId.Position = 0;
-
-            for (int i = 0; i < length; i++)
+            try
             {
-                builder.Append($"{buffer[i]:x2}");
+                BuildId.ReadExactly(buffer, 0, length);
+                for (int i = 0; i < length; i++)
+                {
+                    builder.Append($"{buffer[i]:x2}");
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+                BuildId.Position = 0;
             }
         }
 

@@ -57,19 +57,22 @@ public sealed class ElfSymbolTableSectionHeaderIndices : ElfSection
         }
 
         var symbolEntries = CollectionsMarshal.AsSpan(symbolTable.Entries);
+        if (_entries.Count > symbolEntries.Length)
+        {
+            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSectionEntrySize, "Section header indices outnumber the linked symbols.");
+            return;
+        }
         for (int i = 0; i < _entries.Count; i++)
         {
             var entry = _entries[i];
+            if (entry >= reader.File.Sections.Count)
+            {
+                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidResolvedLink, $"Invalid extended section index {entry} for symbol {i}.");
+                return;
+            }
             if (entry != 0)
             {
-                var resolvedLink = new ElfSectionLink((int)entry);
-                if (!reader.TryResolveLink(ref resolvedLink))
-                {
-                    reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidResolvedLink, $"Invalid link section index {entry} for symbol table entry [{i}] from symbol table section .symtab_shndx");
-                }
-
-                // Update the link in symbol table
-                symbolEntries[i].SectionLink = resolvedLink;
+                symbolEntries[i].SectionLink = reader.File.Sections[(int)entry];
             }
         }
     }
