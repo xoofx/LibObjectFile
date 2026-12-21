@@ -19,7 +19,7 @@ This class is the equivalent of the ELF Header and contains also sections and se
 
 ### ELF Reading
 
-`ElfFile.Read` reads a seekable stream from offset zero. For an ELF embedded in another file, pass a stream limited to the ELF image.
+`ElfFile.Read` reads a seekable stream from offset zero. For an ELF embedded in another file, pass a `SubStream` limited to the ELF image. Its seek offsets are relative to the slice: `Seek(-1, SeekOrigin.End)` selects its final byte. Seeking outside the slice is rejected.
 
 ```C#
 ElfFile elf = ElfFile.Read(inputStream);

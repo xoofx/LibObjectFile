@@ -23,6 +23,50 @@ public class TestStreamExtensions
     }
 
     [TestMethod]
+    public void SeekFromEndUsesTheSliceBoundary()
+    {
+        using var source = new MemoryStream([10, 20, 30, 40, 50]);
+        using var slice = new SubStream(source, 1, 3);
+        Assert.AreEqual(2L, slice.Seek(-1, SeekOrigin.End));
+        Assert.AreEqual(3L, source.Position);
+        Assert.AreEqual(40, slice.ReadByte());
+        Assert.AreEqual(0L, slice.Seek(-3, SeekOrigin.End));
+        Assert.AreEqual(20, slice.ReadByte());
+        Assert.AreEqual(3L, slice.Seek(0, SeekOrigin.End));
+        Assert.AreEqual(4L, source.Position);
+        Assert.AreEqual(-1, slice.ReadByte());
+    }
+
+    [TestMethod]
+    [DataRow(1L, SeekOrigin.End)]
+    [DataRow(-4L, SeekOrigin.End)]
+    [DataRow(long.MaxValue, SeekOrigin.End)]
+    [DataRow(long.MinValue, SeekOrigin.End)]
+    [DataRow(long.MaxValue, SeekOrigin.Current)]
+    [DataRow(long.MinValue, SeekOrigin.Current)]
+    public void InvalidSeekLeavesBothPositionsUnchanged(long offset, SeekOrigin origin)
+    {
+        using var source = new MemoryStream([10, 20, 30, 40, 50]);
+        using var slice = new SubStream(source, 1, 3);
+        slice.Position = 1;
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => slice.Seek(offset, origin));
+        Assert.AreEqual(1L, slice.Position);
+        Assert.AreEqual(2L, source.Position);
+        Assert.AreEqual(30, slice.ReadByte());
+    }
+
+    [TestMethod]
+    public void EmptySliceOnlyAllowsSeekingToItsStart()
+    {
+        using var source = new MemoryStream([10, 20]);
+        using var slice = new SubStream(source, 1, 0);
+        Assert.AreEqual(0L, slice.Seek(0, SeekOrigin.End));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => slice.Seek(-1, SeekOrigin.End));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => slice.Seek(1, SeekOrigin.End));
+        Assert.AreEqual(1L, source.Position);
+    }
+
+    [TestMethod]
     public void ReadAsSubStreamClampsWithoutOverflow()
     {
         using var source = new MemoryStream([1, 2, 3]) { Position = 1 };

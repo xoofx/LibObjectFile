@@ -114,6 +114,12 @@ public class SubStream : Stream
         }
         set => Seek(value, SeekOrigin.Begin);
     }
+
+    /// <summary>Moves within the slice and returns the new position relative to its start.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">The origin is invalid or the result is outside the slice.</exception>
+    /// <exception cref="ObjectDisposedException">The slice is closed.</exception>
+    /// <exception cref="NotSupportedException">The underlying stream does not support seeking.</exception>
+    /// <exception cref="IOException">Seeking the underlying stream failed.</exception>
     public override long Seek(long offset, SeekOrigin origin)
     {
         ThrowIfDisposed();
@@ -122,26 +128,19 @@ public class SubStream : Stream
             throw new NotSupportedException("This stream doesn't support seeking");
         }
 
-        long newPosition = _localPosition;
-        switch (origin)
+        var reference = origin switch
         {
-            case SeekOrigin.Begin:
-                newPosition = offset;
-                break;
-            case SeekOrigin.Current:
-                newPosition += offset;
-                break;
-            case SeekOrigin.End:
-                newPosition = _length - offset;
-                break;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(origin), origin, null);
-        }
+            SeekOrigin.Begin => 0L,
+            SeekOrigin.Current => _localPosition,
+            SeekOrigin.End => _length,
+            _ => throw new ArgumentOutOfRangeException(nameof(origin), origin, null)
+        };
 
-        if (newPosition < 0) throw new ArgumentOutOfRangeException(nameof(offset), $"New resulting position {newPosition} is < 0");
-        if (newPosition > _length) throw new ArgumentOutOfRangeException(nameof(offset), $"New resulting position {newPosition} is > Length {_length}");
+        // Check the offset before adding it, even for long.MinValue and long.MaxValue.
+        if (offset < -reference || offset > _length - reference)
+            throw new ArgumentOutOfRangeException(nameof(offset), offset, "Cannot seek outside the stream slice.");
 
-        // Check that we can seek on the origin stream
+        var newPosition = reference + offset;
         _baseStream.Seek(_basePosition + newPosition, SeekOrigin.Begin);
         _localPosition = newPosition;
 
