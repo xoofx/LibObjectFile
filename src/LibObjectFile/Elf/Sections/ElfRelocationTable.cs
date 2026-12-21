@@ -219,6 +219,14 @@ public sealed class ElfRelocationTable : ElfSection
 
     protected override void AfterRead(ElfReader reader)
     {
+        if (Link.Section is ElfSymbolTable symbols)
+        {
+            for (int i = 0; i < Entries.Count; i++)
+            {
+                if (!CheckSymbolIndex(reader.Diagnostics, symbols, i)) return;
+            }
+        }
+
         var name = Name.Value;
 
         var defaultName = GetDefaultName(Type);
@@ -269,11 +277,17 @@ public sealed class ElfRelocationTable : ElfSection
                 diagnostics.Error(DiagnosticId.ELF_ERR_InvalidRelocationEntryArch, $"Invalid Arch `{entry.Type.Arch}` for relocation entry {i} in section [{Index}] `{nameof(ElfRelocationTable)}`. The arch doesn't match the arch `{Parent.Arch}`", this);
             }
 
-            if (symbolTable != null && entry.SymbolIndex >= (uint)symbolTable.Entries.Count)
-            {
-                diagnostics.Error(DiagnosticId.ELF_ERR_InvalidRelocationSymbolIndex, $"Out of range symbol index `{entry.SymbolIndex}` (max: {symbolTable.Entries.Count - 1} from symbol table {symbolTable}) for relocation entry {i} in section [{Index}] `{nameof(ElfRelocationTable)}`", this);
-            }
+            if (symbolTable is not null) CheckSymbolIndex(diagnostics, symbolTable, i);
         }
+    }
+
+    private bool CheckSymbolIndex(DiagnosticBag diagnostics, ElfSymbolTable symbols, int index)
+    {
+        var symbolIndex = Entries[index].SymbolIndex;
+        if (symbolIndex < (uint)symbols.Entries.Count) return true;
+        diagnostics.Error(DiagnosticId.ELF_ERR_InvalidRelocationSymbolIndex,
+            $"Out of range symbol index {symbolIndex} (max: {symbols.Entries.Count - 1}) for relocation {index} in section {SectionIndex}.", this);
+        return false;
     }
 
     protected override unsafe void UpdateLayoutCore(ElfVisitorContext context)

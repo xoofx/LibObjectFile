@@ -65,7 +65,8 @@ public sealed class ElfSymbolTableSectionHeaderIndices : ElfSection
         for (int i = 0; i < _entries.Count; i++)
         {
             var entry = _entries[i];
-            if (entry >= reader.File.Sections.Count)
+            if (entry >= reader.File.Sections.Count ||
+                (entry != 0 && symbolEntries[i].SectionLink.SpecialIndex != ElfNative.SHN_XINDEX))
             {
                 reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidResolvedLink, $"Invalid extended section index {entry} for symbol {i}.");
                 return;

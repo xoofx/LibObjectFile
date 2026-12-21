@@ -104,6 +104,16 @@ public class ElfValidationTests : ElfTestBase
     }
 
     [TestMethod]
+    [DataRow(0x480)] // leading NUL
+    [DataRow(0x50c)] // trailing NUL
+    public void CorruptDynamicStringTable(int offset)
+    {
+        var data = Sample();
+        data[offset] = 1;
+        Reject(data);
+    }
+
+    [TestMethod]
     public void InvalidRelTable()
     {
         var data = Sample();
@@ -113,6 +123,25 @@ public class ElfValidationTests : ElfTestBase
         Reject(data);
         BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(Rela + 32), 0x40000000);
         Reject(data);
+    }
+
+    [TestMethod]
+    [DataRow(ElfArch.I386, ElfEncoding.Msb, 65535)]
+    [DataRow(ElfArch.X86_64, ElfEncoding.Lsb, 65536)]
+    public void ExtendedProgramCountRoundTrips(ElfArch arch, ElfEncoding encoding, int count)
+    {
+        var elf = new ElfFile(arch) { Encoding = encoding };
+        for (int i = 0; i < count; i++) elf.Segments.Add(new ElfSegment());
+        elf.Add(new ElfSectionHeaderTable());
+        using var output = new MemoryStream();
+        elf.Write(output);
+        var bytes = output.ToArray();
+        int offset = arch == ElfArch.I386 ? 44 : 56;
+        Assert.AreEqual(ushort.MaxValue, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(offset)));
+        var result = ElfFile.Read(new MemoryStream(bytes));
+        Assert.AreEqual(count, result.Segments.Count);
+        Assert.AreEqual((uint)count, result.Layout.ProgramHeaderCount);
+        Assert.IsTrue(result.Sections[0].Info.IsEmpty);
     }
 
     [TestMethod]
@@ -212,6 +241,35 @@ public class ElfValidationTests : ElfTestBase
         output.Position = 0;
         var relocation = ElfFile.Read(output).Sections.OfType<ElfRelocationTable>().Single().Entries.Single();
         Assert.AreEqual(0x1_0000_0040UL, relocation.Offset);
+    }
+
+    [TestMethod]
+    public void EmptySectionCanShareTheNextSectionsOffset()
+    {
+        var data = Sample();
+        // Like Clang's empty .llvm_addrsig sharing .strtab's file offset
+        // despite coming later in the section header table.
+        var comment = SectionHeaders + 27 * 64;
+        BinaryPrimitives.WriteInt64LittleEndian(data.AsSpan(comment + 24), 0x3000);
+        BinaryPrimitives.WriteInt64LittleEndian(data.AsSpan(comment + 32), 0);
+        var elf = ElfFile.Read(new MemoryStream(data));
+        using var output = new MemoryStream();
+        elf.Write(output);
+        ByteArrayAssert.AreEqual(data, output.ToArray());
+    }
+
+    [TestMethod]
+    public void InvalidSymbolAndNameIndices()
+    {
+        var data = Sample();
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(0x550 + 12), 7); // .dynsym count is 7
+        Reject(data);
+        data = Sample();
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(DynSym), uint.MaxValue);
+        Reject(data);
+        data = Sample();
+        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(0x3d8 + 24 + 6), ushort.MaxValue);
+        Reject(data); // SHN_XINDEX without a companion table
     }
 
     [TestMethod]

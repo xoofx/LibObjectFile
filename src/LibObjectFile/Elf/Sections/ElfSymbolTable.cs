@@ -177,15 +177,23 @@ public sealed class ElfSymbolTable : ElfSection
                 else
                 {
                     reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSymbolEntryNameIndex, $"Invalid name index [{entry.Name.Index}] for symbol [{i}] in section [{this}]");
+                    return;
                 }
             }
 
-            if (entry.SectionLink.SpecialIndex < ElfNative.SHN_LORESERVE)
+            if (entry.SectionLink.SpecialIndex == ElfNative.SHN_XINDEX)
+            {
+                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_MissingSectionHeaderIndices, $"Missing extended section index for symbol {i} in section {SectionIndex}.");
+                return;
+            }
+
+            if (entry.SectionLink.Section is null && entry.SectionLink.SpecialIndex < ElfNative.SHN_LORESERVE)
             {
                 var link = entry.SectionLink;
                 if (!reader.TryResolveLink(ref link))
                 {
-                    reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidResolvedLink, $"Invalid link section index [{entry.SectionLink.SpecialIndex}] for  symbol table entry [{i}] from symbol table section [{this}]");
+                    reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidResolvedLink, $"Invalid link section index [{entry.SectionLink.SpecialIndex}] for symbol table entry [{i}] from symbol table section [{this}]");
+                    return;
                 }
                 else
                 {

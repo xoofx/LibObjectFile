@@ -52,7 +52,12 @@ partial class ElfFile
         contentList.Sort(static (left, right) =>
         {
             var order = left.Position.CompareTo(right.Position);
-            return order != 0 ? order : left.Index.CompareTo(right.Index);
+            if (order != 0) return order;
+            // Keep the ELF header first. Empty sections at the start of another
+            // payload must be laid out before it, regardless of section index.
+            if (left.Index != 0 && right.Index != 0 && (left.Size == 0) != (right.Size == 0))
+                return left.Size == 0 ? -1 : 1;
+            return left.Index.CompareTo(right.Index);
         });
         ulong previousEnd = 0;
         for (int i = 0; i < contentList.Count; i++)
@@ -95,7 +100,7 @@ partial class ElfFile
                 }
                 else
                 {
-                    reader.Diagnostics.Warning(DiagnosticId.ELF_ERR_InvalidStringIndex, $"Unable to resolve string index [{section.Name.Index}] for section [{section.Index}] from section header string table");
+                    reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidStringIndex, $"Unable to resolve string index [{section.Name.Index}] for section [{section.Index}] from section header string table");
                 }
             }
 
@@ -132,8 +137,18 @@ partial class ElfFile
             }
         }
 
+        // Resolve SHN_XINDEX before symbol names and ordinary section links, even
+        // when the companion section follows its symbol table on disk.
         foreach (var section in Sections)
         {
+            if (section is not ElfSymbolTableSectionHeaderIndices) continue;
+            section.AfterReadInternal(reader);
+            if (reader.Diagnostics.HasErrors) return;
+        }
+
+        foreach (var section in Sections)
+        {
+            if (section is ElfSymbolTableSectionHeaderIndices) continue;
             section.AfterReadInternal(reader);
             if (reader.Diagnostics.HasErrors) return;
         }
