@@ -348,6 +348,61 @@ public class ElfValidationTests : ElfTestBase
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ManyAlignedSectionsAndGapsRoundTrip(bool useSubStream)
+    {
+        var elf = new ElfFile(ElfArch.X86_64);
+        for (int i = 0; i < 2048; i++)
+        {
+            var section = new ElfStreamSection(ElfSectionType.ProgBits, new MemoryStream([(byte)i])) { FileAlignment = 16 };
+            elf.Add(section);
+            if (i % 16 == 0) elf.Segments.Add(new ElfSegment { Type = ElfSegmentTypeCore.Load, Range = section, SizeInMemory = 1 });
+        }
+        elf.Add(new ElfSectionHeaderTable());
+        using var output = new MemoryStream();
+        elf.Write(output);
+        var bytes = output.ToArray();
+        // Non-zero alignment bytes are part of the image, not disposable zero fill.
+        for (int i = 2; i < elf.Sections.Count; i++) bytes[(int)elf.Sections[i].Position - 1] = (byte)i;
+        var copy = ElfFile.Read(bytes, new ElfReaderOptions { UseSubStream = useSubStream });
+        Assert.IsTrue(copy.Content.OfType<ElfStreamContentData>().Count() >= 2047);
+        for (int i = 0; i < copy.Content.Count; i++)
+        {
+            Assert.AreEqual(i, copy.Content[i].Index);
+            Assert.AreSame(copy, copy.Content[i].Parent);
+        }
+        for (int i = 0; i < copy.Segments.Count; i++)
+        {
+            var range = copy.Segments[i].Range;
+            Assert.AreSame(copy.Sections[i * 16 + 1], range.BeginContent);
+            Assert.AreSame(range.BeginContent, range.EndContent);
+        }
+        output.SetLength(0);
+        copy.Write(output);
+        ByteArrayAssert.AreEqual(bytes, output.ToArray());
+    }
+
+    [TestMethod]
+    public void SegmentRangesUseFileDataRatherThanNobits()
+    {
+        var data = Sample();
+        // .bss has a conceptual offset; it must never own .data's file bytes.
+        var bss = SectionHeaders + 26 * 64;
+        BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(bss + 24), 0x2ff0);
+        BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(bss + 32), 0x200);
+        var elf = ElfFile.Read(data);
+        foreach (var segment in elf.Segments.Where(s => s.Size > 0))
+        {
+            Assert.IsFalse(segment.Range.BeginContent is ElfNoBitsSection);
+            Assert.IsFalse(segment.Range.EndContent is ElfNoBitsSection);
+        }
+        using var output = new MemoryStream();
+        elf.Write(output);
+        ByteArrayAssert.AreEqual(data, output.ToArray());
+    }
+
+    [TestMethod]
     public void EmptySectionCanShareTheNextSectionsOffset()
     {
         var data = Sample();

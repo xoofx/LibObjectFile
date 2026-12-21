@@ -74,7 +74,6 @@ codeStream.Position = 0;
 var codeSection = new ElfCustomSection(codeStream).ConfigureAs(ElfSectionSpecialType.Text);
 elf.Add(codeSection);
 
-// Always required if sections are added
 elf.Add(new ElfSectionHeaderStringTable());
 
 // Always required if sections are added
@@ -150,19 +149,14 @@ The `Print` is trying to follow `readelf` from as compiled on `Ubuntu 18.04`. It
 Unnamed sections (`sh_name = 0`) do not need a section name table. For named sections, explicitly add an `ElfSectionHeaderStringTable` (`.shstrtab`):
 
 ```C#
-// Always required if sections are added
 elf.Add(new ElfSectionHeaderStringTable());
 ```
 
-This section can be put at any places in the sections, but is usually put at the end.
+The name table may appear anywhere after the null section.
 
 #### Shadow sections
 
-There is a type of section called `ElfShadowSection` which are only valid at runtime but are not saved in the Section Header Table, while their content might be saved as part of the layout of the file. They are also not part of ELF specifications but are an implementation details.
-
-A shadow section is used by an `ElfSegment` for which a region of data might not be associated with an existing section. In that case, you still want to associate data with the segment.
-
-This is specially required when working with executable that don't have any sections but have only segments/program headers. In that case, `ElfFile.Read` will create `ElfCustomShadowSection` for each part of the file that are being referenced by an `ElfSegment`.
+Full reads preserve bytes outside the headers and sections as `ElfStreamContentData` in `ElfFile.Content`. These gaps do not appear in the section header table. Nonempty segment ranges refer to the file data that contains their first and last bytes, never to `SHT_NOBITS` sections. This also works for an image with program headers but no section headers.
 
 #### Null section and Program Header Table
 

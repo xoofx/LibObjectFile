@@ -3,6 +3,7 @@
 // See the license.txt file in the project root for more information.
 
 using System;
+using System.Collections.Generic;
 using LibObjectFile.Diagnostics;
 
 namespace LibObjectFile.Elf;
@@ -196,85 +197,90 @@ partial class ElfFile
         ReadLoaderInfo(reader);
         if (reader.Diagnostics.HasErrors || ReadMode != ElfReadMode.Full) return;
 
-        // Create missing content
-        ulong currentPosition = 0;
-        ulong endPosition = (ulong)reader.Stream.Length;
+        FillContentGaps(reader);
+        if (reader.Diagnostics.HasErrors || Segments.Count == 0) return;
 
-        for (int i = 0; i < contentList.Count; i++)
-        {
-            var part = contentList[i];
-            if (part is ElfSection section && !section.HasContent)
-            {
-                if (i > 0 && section is ElfNoBitsSection noBitsSection)
-                {
-                    noBitsSection.PositionOffsetFromPreviousContent = part.Position - contentList[i - 1].Position;
-                }
-                continue;
-            }
-
-            if (part.Position > currentPosition)
-            {
-                var streamContent = new ElfStreamContentData(true)
-                {
-                    Position = currentPosition,
-                    Size = part.Position - currentPosition
-                };
-                streamContent.Read(reader);
-                Content.Insert(i, streamContent);
-                currentPosition = part.Position;
-                i++;
-            }
-            
-            currentPosition = Math.Max(currentPosition, part.Position + part.Size);
-        }
-
-        if (currentPosition < endPosition)
-        {
-            var streamContent = new ElfStreamContentData(true)
-            {
-                Position = currentPosition,
-                Size = endPosition - currentPosition
-            };
-            streamContent.Read(reader);
-            Content.Add(streamContent);
-        }
-
-        for (int i = 0; i < contentList.Count; i++)
-        {
-            contentList[i].Index = i;
-        }
-
+        // Only nonempty, file-backed content can own an endpoint. SHT_NOBITS has
+        // a conceptual file offset that can lie inside an unrelated payload.
+        var fileParts = contentList.FindAll(static part => part.Size != 0 && part is not ElfSection { HasContent: false });
         foreach (var segment in Segments)
         {
-            if (segment.Type == ElfSegmentTypeCore.Null || (segment.Size == 0 && segment.SizeInMemory == 0)) continue;
+            if (segment.Type == ElfSegmentTypeCore.Null || segment.Size == 0) continue;
 
-            var startSegmentPosition = segment.Position;
-            var endSegmentPosition = segment.Position + segment.Size;
-            ElfContent? startContent = null;
-            ElfContent? endContent = null;
-
-            foreach (var content in Content)
-            {
-                if (content.Contains(startSegmentPosition, 0))
-                {
-                    startContent = content;
-                }
-
-                if (content.Contains(endSegmentPosition, 0))
-                {
-                    endContent = content;
-                    break;
-                }
-            }
-
-            if (startContent == null || endContent == null)
+            var end = segment.Position + segment.Size;
+            var first = FindFilePart(fileParts, segment.Position);
+            var last = FindFilePart(fileParts, end - 1);
+            if (first is null || last is null)
             {
                 reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidSegmentRange, $"Unable to find the range of content for segment [{segment.Index}]");
+                return;
+            }
+
+            segment.Range = new ElfContentRange(first, segment.Position - first.Position, last, last.Size - (end - last.Position));
+        }
+    }
+
+    private void FillContentGaps(ElfReader reader)
+    {
+        // Snapshot the sorted input only if an internal gap exists. Append through
+        // Content to attach each new item, then place it in order without repeatedly
+        // shifting and reindexing all following sections.
+        var parts = Content.UnsafeList;
+        var count = parts.Count;
+        ElfContent[]? original = null;
+        ulong position = 0;
+        int next = 0;
+        for (int i = 0; i < count; i++)
+        {
+            var part = original is null ? parts[i] : original[i];
+            if (part is ElfSection { HasContent: false })
+            {
+                if (next > 0 && part is ElfNoBitsSection noBits)
+                    noBits.PositionOffsetFromPreviousContent = part.Position - parts[next - 1].Position;
             }
             else
             {
-                segment.Range = new ElfContentRange(startContent, startSegmentPosition - startContent.Position, endContent, endContent.Size - (endSegmentPosition - endContent.Position));
+                if (part.Position > position)
+                {
+                    original ??= parts.ToArray();
+                    var gap = ReadGap(reader, position, part.Position - position);
+                    if (reader.Diagnostics.HasErrors) return;
+                    Content.Add(gap);
+                    gap.Index = next;
+                    parts[next++] = gap;
+                }
+                position = Math.Max(position, part.Position + part.Size);
             }
+
+            if (original is not null)
+            {
+                part.Index = next;
+                parts[next] = part;
+            }
+            next++;
         }
+
+        if (position < reader.Length) Content.Add(ReadGap(reader, position, reader.Length - position));
+    }
+
+    private static ElfStreamContentData ReadGap(ElfReader reader, ulong position, ulong size)
+    {
+        var gap = new ElfStreamContentData(true) { Position = position, Size = size };
+        gap.Read(reader);
+        return gap;
+    }
+
+    private static ElfContent? FindFilePart(List<ElfContent> parts, ulong position)
+    {
+        int low = 0, high = parts.Count - 1;
+        while (low <= high)
+        {
+            int mid = low + ((high - low) >> 1);
+            var part = parts[mid];
+            if (position < part.Position) high = mid - 1;
+            else if (position - part.Position >= part.Size) low = mid + 1;
+            else return part;
+        }
+        return null;
     }
 }

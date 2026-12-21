@@ -225,7 +225,8 @@ namespace LibObjectFile.Elf
             }
 
             if (!reader.TrySeek(segment.Position, segment.Size)) return null;
-            var entries = new List<ElfDynamic>();
+            // Avoid repeated growth for typical tables without reserving arbitrary padding beyond DT_NULL.
+            var entries = new List<ElfDynamic>((int)Math.Min(count, 64UL));
             ReadEntries(reader, entries, is32, (int)count, stopAtNull: true);
             if (entries[^1].Tag == ElfNative.DT_NULL) return entries;
 

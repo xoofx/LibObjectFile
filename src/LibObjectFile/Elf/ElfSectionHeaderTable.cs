@@ -2,10 +2,11 @@
 // This file is licensed under the BSD-Clause 2 license.
 // See the license.txt file in the project root for more information.
 
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
 using LibObjectFile.Collections;
 using LibObjectFile.Diagnostics;
-using System;
-using System.Runtime.InteropServices;
 
 namespace LibObjectFile.Elf;
 
@@ -163,7 +164,8 @@ public sealed partial class ElfSectionHeaderTable : ElfContentData
             ElfSectionType.SymbolTableSectionHeaderIndices => new ElfSymbolTableSectionHeaderIndices(),
             ElfSectionType.NoBits => new ElfNoBitsSection(),
             ElfSectionType.DynamicLinking => new ElfDynamicLinkingTable(),
-            _ => new ElfStreamSection(sectionType)
+            // Read replaces the stream; metadata-only reads never need an empty buffer per skipped section.
+            _ => new ElfStreamSection(sectionType, Stream.Null)
         };
     }
 
