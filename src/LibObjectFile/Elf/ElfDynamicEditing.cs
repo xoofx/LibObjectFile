@@ -3,10 +3,11 @@
 // See the license.txt file in the project root for more information.
 
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using LibObjectFile.Diagnostics;
+using LibObjectFile.Utils;
 
 namespace LibObjectFile.Elf;
 
@@ -14,14 +15,12 @@ namespace LibObjectFile.Elf;
 /// Address-preserving edits of a dynamically-linked <see cref="ElfFile"/>.
 /// </summary>
 /// <remarks>
-/// These operations never change the byte offset of an existing section, so existing symbols, relocations and
-/// code stay valid. The sections that must grow (<c>.dynamic</c> and <c>.dynstr</c>) are relocated to the end of
-/// the file and mapped by a fresh <c>PT_LOAD</c> built from a spare <c>PT_NOTE</c> program header (so the
-/// program-header table does not grow). This is the same technique used by <c>patchelf --add-needed</c>.
+/// Only <c>.dynamic</c> and <c>.dynstr</c> move. A dedicated trailing <c>PT_LOAD</c> maps them
+/// without growing the program-header table.
 /// </remarks>
 public static class ElfDynamicEditing
 {
-    private const ulong PageSize = 0x1000;
+    private const uint PageSize = 0x1000;
 
     /// <summary>
     /// Injects a <c>DT_NEEDED</c> dependency on <paramref name="libraryName"/> into an existing dynamically-linked
@@ -29,9 +28,12 @@ public static class ElfDynamicEditing
     /// are relocated (as sections, kept consistent with <c>PT_DYNAMIC</c> and <c>DT_STRTAB</c>), while every other
     /// section keeps its byte offset. The vacated space is backfilled so no existing reference shifts.
     /// </summary>
-    /// <exception cref="InvalidOperationException">
-    /// The file was read in metadata mode, is not dynamically linked, or has no <c>PT_NOTE</c> segment to repurpose as the new <c>PT_LOAD</c>.
-    /// </exception>
+    /// <remarks>Subsequent additions reuse the dedicated trailing load, including after writing and re-reading.</remarks>
+    /// <exception cref="ArgumentNullException">The file or library name is null.</exception>
+    /// <exception cref="ArgumentException">The library name is empty or contains NUL.</exception>
+    /// <exception cref="InvalidOperationException">The image is incomplete, the loader and section tables disagree,
+    /// the address space is insufficient, or no suitable segment is available.</exception>
+    /// <exception cref="ObjectFileException">The edited layout is invalid.</exception>
     public static void AddNeededLibrary(this ElfFile elf, string libraryName)
     {
         ArgumentNullException.ThrowIfNull(elf);
@@ -44,62 +46,74 @@ public static class ElfDynamicEditing
             ?? throw new InvalidOperationException("The dynamic section is not linked to a string table (.dynstr).");
         var dynamicSegment = elf.Segments.FirstOrDefault(s => s.Type == ElfSegmentTypeCore.Dynamic)
             ?? throw new InvalidOperationException("The ELF file has no PT_DYNAMIC segment.");
-        var noteSegment = elf.Segments.FirstOrDefault(s => s.Type == ElfSegmentTypeCore.Note)
-            ?? throw new InvalidOperationException("The ELF file has no PT_NOTE segment to repurpose as a new PT_LOAD.");
+        var entries = dynamicSection.Entries;
+        int end = entries.FindIndex(static e => e.Tag == ElfNative.DT_NULL);
+        int strTab = entries.FindIndex(static e => e.Tag == ElfNative.DT_STRTAB);
+        int strSz = entries.FindIndex(static e => e.Tag == ElfNative.DT_STRSZ);
+        if (strTab < 0 || strTab >= end || strSz < 0 || strSz >= end ||
+            dynamicSection.Position != dynamicSegment.Position || dynamicSection.Size != dynamicSegment.Size ||
+            dynamicSection.VirtualAddress != dynamicSegment.VirtualAddress ||
+            entries[strTab].Value != stringSection.VirtualAddress || entries[strSz].Value != stringSection.Size ||
+            !elf.TryMapVirtualAddressToFileOffset(stringSection.VirtualAddress, stringSection.Size, out var offset) ||
+            offset != stringSection.Position)
+        {
+            throw new InvalidOperationException("The editable dynamic and string tables must match PT_DYNAMIC, DT_STRTAB and DT_STRSZ.");
+        }
 
-        // Original layout of the sections we relocate, captured before any mutation.
-        ulong dynamicOldVaddr = dynamicSection.VirtualAddress;
-        ulong stringOldVaddr = stringSection.VirtualAddress;
-        ulong dynamicOldSize = dynamicSection.Size;
-        ulong stringOldSize = stringSection.Size;
-        uint dynamicOldAlign = dynamicSection.FileAlignment;
-        uint stringOldAlign = stringSection.FileAlignment;
+        // Grow in place only when these two sections own the entire last load and the tail of the file.
+        var lastLoad = elf.Segments.Last(s => s.Type == ElfSegmentTypeCore.Load);
+        bool reuse = dynamicSection.Index == elf.Content.Count - 2 && stringSection.Index == elf.Content.Count - 1 &&
+            lastLoad.Position == dynamicSection.Position && lastLoad.VirtualAddress == dynamicSection.VirtualAddress &&
+            lastLoad.Size == lastLoad.SizeInMemory && lastLoad.Position + lastLoad.Size == stringSection.Position + stringSection.Size &&
+            (lastLoad.Flags.Value & ElfNative.PF_W) != 0;
+        var load = reuse ? lastLoad : elf.Segments.FirstOrDefault(s => s.Index > lastLoad.Index && s.Type == ElfSegmentTypeCore.Note)
+            ?? throw new InvalidOperationException("No PT_NOTE after the last PT_LOAD is available for the relocated tables.");
 
-        // Grow .dynstr with the library name and add the DT_NEEDED entry to .dynamic.
+        var baseAddress = reuse ? load.VirtualAddress : AlignHelper.AlignUp(MaxLoadedVirtualAddressEnd(elf), PageSize);
+        var maxAddress = elf.FileClass == ElfFileClass.Is32 ? uint.MaxValue : ulong.MaxValue;
+        var maxSize = (ulong)(entries.Count + 1) * dynamicSection.TableEntrySize + stringSection.Size + (uint)Encoding.UTF8.GetByteCount(libraryName) + 1;
+        if (baseAddress == 0 || baseAddress > maxAddress || maxSize > maxAddress - baseAddress ||
+            (elf.FileClass == ElfFileClass.Is32 && elf.Layout.TotalSize + PageSize + maxSize > uint.MaxValue))
+            throw new InvalidOperationException("Insufficient address space for the relocated dynamic tables.");
+
+        var oldDynamicAddress = dynamicSection.VirtualAddress;
+        var oldStringAddress = stringSection.VirtualAddress;
         dynamicSection.AddNeededLibrary(libraryName);
-
-        // Relocate .dynamic and .dynstr to end-of-file, backfilling their old positions with equal-size padding
-        // so every other section keeps its byte offset. .dynamic goes first so PT_DYNAMIC covers the start of the
-        // new region; page-align it so the new PT_LOAD is vaddr/offset congruent.
-        RelocateToEnd(elf, dynamicSection, dynamicOldSize, dynamicOldAlign, (uint)PageSize);
-        RelocateToEnd(elf, stringSection, stringOldSize, stringOldAlign, 1);
+        if (!reuse)
+        {
+            RelocateToEnd(elf, dynamicSection, PageSize);
+            RelocateToEnd(elf, stringSection, 1);
+        }
 
         var diagnostics = new DiagnosticBag();
         elf.UpdateLayout(diagnostics);
         if (diagnostics.HasErrors)
         {
-            throw new ObjectFileException("Failed to update the ELF layout while injecting a dependency.", diagnostics);
+            throw new ObjectFileException("Failed to update the ELF layout while adding a dependency.", diagnostics);
         }
 
-        ulong baseVaddr = AlignUp(MaxLoadedVirtualAddressEnd(elf), PageSize);
-        ulong firstPosition = dynamicSection.Position;
-        dynamicSection.VirtualAddress = baseVaddr + (dynamicSection.Position - firstPosition);
-        stringSection.VirtualAddress = baseVaddr + (stringSection.Position - firstPosition);
+        dynamicSection.VirtualAddress = baseAddress;
+        stringSection.VirtualAddress = baseAddress + (stringSection.Position - dynamicSection.Position);
+        entries[strTab] = entries[strTab] with { Value = stringSection.VirtualAddress };
+        entries[strSz] = entries[strSz] with { Value = stringSection.Size };
+        RelocateSymbols(elf, dynamicSection, oldDynamicAddress);
+        RelocateSymbols(elf, stringSection, oldStringAddress);
 
-        // Point DT_STRTAB/DT_STRSZ at the relocated .dynstr. These are value-only updates (no entry count change),
-        // so the layout computed above stays valid.
-        UpdateTagValue(dynamicSection.Entries, ElfDynamicTag.StrTab, stringSection.VirtualAddress);
-        UpdateTagValue(dynamicSection.Entries, ElfDynamicTag.StrSz, stringSection.Size);
+        if (!reuse)
+        {
+            load.Type = ElfSegmentTypeCore.Load;
+            load.Flags = ElfSegmentFlagsCore.Readable | ElfSegmentFlagsCore.Writable;
+            load.VirtualAddressAlignment = PageSize;
+        }
+        load.Range = new ElfContentRange(dynamicSection, 0, stringSection, 0);
+        load.Position = dynamicSection.Position;
+        load.VirtualAddress = load.PhysicalAddress = baseAddress;
+        load.Size = load.SizeInMemory = load.Range.Size;
 
-        // The _DYNAMIC symbol (and any other symbol inside the moved sections) must follow the new address.
-        RelocateSymbols(elf, dynamicSection, dynamicOldVaddr);
-        RelocateSymbols(elf, stringSection, stringOldVaddr);
-
-        // Repurpose the PT_NOTE program header into a writable PT_LOAD mapping both relocated sections. It must be
-        // writable because the loader writes DT_DEBUG back into .dynamic.
-        noteSegment.Type = ElfSegmentTypeCore.Load;
-        noteSegment.Flags = ElfSegmentFlagsCore.Readable | ElfSegmentFlagsCore.Writable;
-        noteSegment.VirtualAddress = baseVaddr;
-        noteSegment.PhysicalAddress = baseVaddr;
-        noteSegment.VirtualAddressAlignment = PageSize;
-        noteSegment.Range = new ElfContentRange(dynamicSection, 0, stringSection, 0);
-        noteSegment.SizeInMemory = stringSection.Position + stringSection.Size - dynamicSection.Position;
-
-        // Point PT_DYNAMIC at the relocated .dynamic.
-        dynamicSegment.VirtualAddress = dynamicSection.VirtualAddress;
-        dynamicSegment.PhysicalAddress = dynamicSection.VirtualAddress;
-        dynamicSegment.SizeInMemory = dynamicSection.Size;
         dynamicSegment.Range = new ElfContentRange(dynamicSection);
+        dynamicSegment.Position = dynamicSection.Position;
+        dynamicSegment.VirtualAddress = dynamicSegment.PhysicalAddress = baseAddress;
+        dynamicSegment.Size = dynamicSegment.SizeInMemory = dynamicSection.Size;
     }
 
     /// <summary>
@@ -108,17 +122,26 @@ public static class ElfDynamicEditing
     /// The section header keeps its index (driven by <see cref="ElfSection.OrderInSectionHeaderTable"/>), only its
     /// file offset moves.
     /// </summary>
-    private static void RelocateToEnd(ElfFile elf, ElfSection section, ulong originalSize, uint originalAlignment, uint appendAlignment)
+    private static void RelocateToEnd(ElfFile elf, ElfSection section, uint appendAlignment)
     {
         // RemoveAt (not Remove) is required: only RemoveAt fires the content hooks that keep the section list
         // in sync, otherwise the section would be registered twice and produce a duplicate section header.
         int index = elf.Content.IndexOf(section);
         elf.Content.RemoveAt(index);
-        var padding = new ElfStreamContentData(new MemoryStream(new byte[originalSize]))
+        var padding = new ElfStreamContentData(new MemoryStream(new byte[section.Size]))
         {
-            FileAlignment = originalAlignment,
+            FileAlignment = section.FileAlignment,
         };
         elf.Content.Insert(index, padding);
+        // Existing loads and RELRO still cover the original bytes, not the moved sections.
+        foreach (var segment in elf.Segments)
+        {
+            var range = segment.Range;
+            if (range.BeginContent is null || range.EndContent is null ||
+                (range.BeginContent != section && range.EndContent != section)) continue;
+            segment.Range = new ElfContentRange(range.BeginContent == section ? padding : range.BeginContent,
+                range.BeginOffset, range.EndContent == section ? padding : range.EndContent, range.OffsetFromEnd);
+        }
         section.FileAlignment = appendAlignment;
         elf.Content.Add(section);
     }
@@ -143,19 +166,6 @@ public static class ElfDynamicEditing
         }
     }
 
-    private static void UpdateTagValue(List<ElfDynamic> entries, ElfDynamicTag tag, ulong value)
-    {
-        int index = entries.FindIndex(e => e.TagType == tag);
-        if (index < 0)
-        {
-            throw new InvalidOperationException($"The dynamic section is missing the required {tag} entry.");
-        }
-
-        var entry = entries[index];
-        entry.Value = value;
-        entries[index] = entry;
-    }
-
     private static ulong MaxLoadedVirtualAddressEnd(ElfFile elf)
     {
         ulong max = 0;
@@ -171,6 +181,4 @@ public static class ElfDynamicEditing
         }
         return max;
     }
-
-    private static ulong AlignUp(ulong value, ulong align) => (value + align - 1) & ~(align - 1);
 }

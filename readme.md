@@ -54,7 +54,7 @@ elf.Write(outStream);
     - Other sections fall back to `ElfStreamSection`
   - Program headers with or without sections, extended header counts and section indices
   - [Metadata-only inspection](doc/readme.md#elf-loader-metadata) from streams or memory: interpreter, dependencies, SONAME, RPATH/RUNPATH, flags, GNU segments and optional dynamic symbols
-  - `ElfFile.AddNeededLibrary` injects a `DT_NEEDED` dependency into an existing image without moving any section (address-preserving, `patchelf`-style)
+  - `ElfFile.AddNeededLibrary` appends dependencies by relocating only the dynamic and string tables; repeated additions reuse their trailing load
   - Print with `readelf` similar output
 - Good support for the **Mach-O file format**:
   - Support byte-to-byte roundtrip

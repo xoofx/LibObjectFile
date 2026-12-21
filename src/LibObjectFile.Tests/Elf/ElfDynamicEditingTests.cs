@@ -58,6 +58,102 @@ public class ElfDynamicEditingTests : ElfTestBase
     }
 
     [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public void RepeatedEditsKeepLoadRangesAndInputIntact(bool useSubStream, bool reopen)
+    {
+        var bytes = File.ReadAllBytes(GetFile("lib_debug.so"));
+        var original = bytes.ToArray();
+        using var source = new MemoryStream(bytes);
+        var options = new ElfReaderOptions { UseSubStream = useSubStream };
+        var elf = ElfFile.Read(source, options);
+        var initialLoads = elf.Segments.Where(s => s.Type == ElfSegmentTypeCore.Load)
+            .Select(s => (s.Position, s.Size, s.VirtualAddress, s.SizeInMemory)).ToArray();
+        var expected = elf.DynamicInfo!.NeededLibraries.ToList();
+        foreach (var name in new[] { "liba.so", "libb.so", "libc-longer.so" })
+        {
+            expected.Add(name);
+            elf.AddNeededLibrary(name);
+            using var output = new MemoryStream();
+            elf.Write(output);
+            var result = ElfFile.Read(output.ToArray(), options);
+            var loads = result.Segments.Where(s => s.Type == ElfSegmentTypeCore.Load).ToArray();
+            Assert.AreEqual(initialLoads.Length + 1, loads.Length);
+            for (int i = 0; i < initialLoads.Length; i++)
+            {
+                var load = loads[i];
+                Assert.AreEqual(initialLoads[i], (load.Position, load.Size, load.VirtualAddress, load.SizeInMemory));
+            }
+            CollectionAssert.AreEqual(expected, result.DynamicInfo!.NeededLibraries.ToArray());
+            CollectionAssert.AreEqual(expected, result.Sections.OfType<ElfDynamicLinkingTable>().Single().GetNeededLibraries().ToArray());
+            if (reopen) elf = result;
+        }
+        ByteArrayAssert.AreEqual(original, bytes);
+    }
+
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    public void InvalidLibraryNamesDoNotMutateTables(bool embeddedNull, bool sectionOnly)
+    {
+        var elf = LoadElf("lib_debug.so", out var original);
+        var table = elf.Sections.OfType<ElfDynamicLinkingTable>().Single();
+        var name = embeddedNull ? "liba\0.so" : "";
+        if (sectionOnly) Assert.ThrowsExactly<ArgumentException>(() => table.AddNeededLibrary(name));
+        else Assert.ThrowsExactly<ArgumentException>(() => elf.AddNeededLibrary(name));
+        using var output = new MemoryStream();
+        elf.Write(output);
+        ByteArrayAssert.AreEqual(original, output.ToArray());
+    }
+
+    [TestMethod]
+    public void CanAddMultipleLibrariesBeforeWriting()
+    {
+        var elf = LoadElf("libstdc++.so");
+        var expected = elf.DynamicInfo!.NeededLibraries.Concat(new[] { "one.so", "two.so", "three.so" }).ToArray();
+        elf.AddNeededLibrary("one.so");
+        elf.AddNeededLibrary("two.so");
+        elf.AddNeededLibrary("three.so");
+        using var output = new MemoryStream();
+        elf.Write(output);
+        CollectionAssert.AreEqual(expected, ElfFile.Read(output).DynamicInfo!.NeededLibraries.ToArray());
+    }
+
+    [TestMethod]
+    public void EditingRequiresTheLoaderAndSectionTablesToAgree()
+    {
+        var data = File.ReadAllBytes(GetFile("helloworld"));
+        int copy = data.Length;
+        Array.Resize(ref data, copy + 0x1f0);
+        data.AsSpan(0x2dc8, 0x1f0).CopyTo(data.AsSpan(copy));
+        BinaryPrimitives.WriteInt64LittleEndian(data.AsSpan(0x36a0 + 23 * 64 + 24), copy);
+        data[copy + 8] = 0x22;
+        var elf = ElfFile.Read(data);
+        Assert.ThrowsExactly<InvalidOperationException>(() => elf.AddNeededLibrary("other.so"));
+        using var output = new MemoryStream();
+        elf.Write(output);
+        ByteArrayAssert.AreEqual(data, output.ToArray());
+    }
+
+    [TestMethod]
+    public void MissingTagsAreRejectedBeforeMutatingTheImage()
+    {
+        var elf = LoadElf("lib_debug.so");
+        var table = elf.Sections.OfType<ElfDynamicLinkingTable>().Single();
+        var index = table.Entries.FindIndex(e => e.TagType == ElfDynamicTag.StrTab);
+        table.Entries[index] = new ElfDynamic { Tag = 0x100000005 };
+        var before = table.Entries.ToArray();
+        var content = elf.Content.ToArray();
+        Assert.ThrowsExactly<InvalidOperationException>(() => elf.AddNeededLibrary("other.so"));
+        CollectionAssert.AreEqual(content, elf.Content.ToArray());
+        CollectionAssert.AreEqual(before, table.Entries.ToArray());
+    }
+
+    [TestMethod]
     public void AddNeededLibraryThrowsForNonDynamicFile()
     {
         // Relocatable object files have no .dynamic section, so injection is not applicable.

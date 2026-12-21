@@ -57,6 +57,8 @@ foreach (var segment in elf.Segments)
 
 For an independent comparison, set `LIBOBJECTFILE_LLVM_READELF` to an LLVM executable that supports JSON output and optionally set `LIBOBJECTFILE_ELF_CORPUS` to a directory of local binaries. From `src`, run `dotnet test LibObjectFile.Tests -c Release --filter FullyQualifiedName~CompareWithLlvmReadElf`. The test checks program headers, dynamic entries, libraries and byte-for-byte round trips. To measure warm in-memory reads, run `dotnet run -c Release --project LibObjectFile.Bench -- --elf-metadata <path-to-library>`.
 
+To add a dependency, call `elf.AddNeededLibrary("libexample.so")` on a full read, then write to a different stream. The editable dynamic and string tables must match the loader view. The first addition normally repurposes a `PT_NOTE` after the last load. Further additions reuse the dedicated trailing load. Stream-backed string tables are copied on the first append, not when inspecting. When building an `ElfDynamicLinkingTable` by hand, append a `DT_NULL` entry before writing.
+
 ### ELF Writing
 
 You can create an ELF object in memory and save it to the disk:

@@ -348,6 +348,27 @@ public class ElfInspectionTests : ElfTestBase
     }
 
     [TestMethod]
+    public void EditableTableRequiresATerminatorWhenWriting()
+    {
+        var elf = new ElfFile(ElfArch.X86_64);
+        var strings = new ElfStringTable();
+        var table = new ElfDynamicLinkingTable { Link = strings };
+        elf.Add(strings);
+        elf.Add(table);
+        elf.Add(new ElfSectionHeaderStringTable());
+        elf.Add(new ElfSectionHeaderTable());
+        table.AddNeededLibrary("other.so");
+        using var output = new MemoryStream();
+        Assert.ThrowsExactly<InvalidDataException>(() => table.Write(output));
+        Assert.IsFalse(elf.TryWrite(output, out var diagnostics));
+        Assert.IsTrue(diagnostics.HasErrors);
+        Assert.AreEqual(0L, output.Length);
+        table.Entries.Add(default);
+        elf.Write(output);
+        Assert.AreEqual("other.so", ElfFile.Read(output).DynamicInfo!.NeededLibraries.Single());
+    }
+
+    [TestMethod]
     public void PreferProgramHeadersToDifferentSection()
     {
         var data = File.ReadAllBytes(GetFile("helloworld"));

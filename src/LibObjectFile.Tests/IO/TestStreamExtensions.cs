@@ -202,6 +202,11 @@ public class TestStreamExtensions
         table.Read(reader);
         Assert.IsFalse(reader.Diagnostics.HasErrors);
         Assert.IsTrue(table.TryGetString(0, out _));
+        Assert.AreEqual(1u, table.GetOrCreateString("first"));
+        Assert.IsTrue(table.TryGetString(1, out var first));
+        Assert.AreEqual("first", first);
+        Assert.ThrowsExactly<ArgumentException>(() => table.GetOrCreateString("bad\0suffix"));
+        Assert.AreEqual(7u, table.GetOrCreateString("second"));
         table.Size = 5;
         table.Read(reader);
         Assert.IsFalse(reader.Diagnostics.HasErrors);

@@ -124,10 +124,13 @@ namespace LibObjectFile.Elf
         /// name to the linked string table. The entry is inserted before any trailing
         /// <see cref="ElfDynamicTag.Null"/> terminator so the table stays valid.
         /// </summary>
-        /// <exception cref="InvalidOperationException"><see cref="ElfSection.Link"/> is not an <see cref="ElfStringTable"/>.</exception>
+        /// <remarks>When building a new table, append <c>DT_NULL</c> after adding all tags.</remarks>
+        /// <exception cref="ArgumentNullException">The library name is null.</exception>
+        /// <exception cref="ArgumentException">The library name is empty or contains NUL.</exception>
+        /// <exception cref="InvalidOperationException">The linked string table is missing or cannot grow.</exception>
         public void AddNeededLibrary(string libraryName)
         {
-            ArgumentNullException.ThrowIfNull(libraryName);
+            ArgumentException.ThrowIfNullOrEmpty(libraryName);
             var stringTable = StringTable ?? throw new InvalidOperationException($"The {nameof(Link)} of this dynamic section must be set to an {nameof(ElfStringTable)} before adding a needed library");
 
             var offset = stringTable.GetOrCreateString(libraryName);
@@ -143,10 +146,12 @@ namespace LibObjectFile.Elf
         /// full-file write path, mirroring <see cref="ElfFile.Write(Stream)"/> at the section level.
         /// </summary>
         /// <exception cref="InvalidOperationException">The section is not attached to an <see cref="ElfFile"/>.</exception>
+        /// <exception cref="InvalidDataException">The table has no DT_NULL terminator.</exception>
         public void Write(Stream stream)
         {
             ArgumentNullException.ThrowIfNull(stream);
             var elf = Parent ?? throw new InvalidOperationException($"The {nameof(ElfDynamicLinkingTable)} must be attached to an {nameof(ElfFile)} to determine the file class and byte order");
+            if (!HasTerminator) throw new InvalidDataException("Missing DT_NULL in the dynamic table.");
 
             var writer = ElfWriter.Create(elf, stream);
             Write(writer);
@@ -176,6 +181,14 @@ namespace LibObjectFile.Elf
                 throw new InvalidDataException("Missing DT_NULL in the dynamic table.");
         }
 
+        private bool HasTerminator => Entries.Exists(static entry => entry.Tag == ElfNative.DT_NULL);
+
+        public override void Verify(ElfVisitorContext context)
+        {
+            base.Verify(context);
+            if (!HasTerminator) context.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidDynamicTable, "Missing DT_NULL in SHT_DYNAMIC.");
+        }
+
         protected override void UpdateLayoutCore(ElfVisitorContext context)
         {
             base.UpdateLayoutCore(context);
@@ -197,7 +210,7 @@ namespace LibObjectFile.Elf
             Entries.Clear();
             Entries.EnsureCapacity(count);
             ReadEntries(reader, Entries, _is32, count, stopAtNull: false);
-            return Entries.Exists(static entry => entry.Tag == ElfNative.DT_NULL);
+            return HasTerminator;
         }
 
         internal static List<ElfDynamic>? ReadSegmentEntries(ElfReader reader, ElfSegment segment)

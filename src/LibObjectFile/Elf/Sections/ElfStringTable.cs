@@ -6,7 +6,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
-using LibObjectFile.Collections;
 using LibObjectFile.Diagnostics;
 using LibObjectFile.IO;
 
@@ -99,24 +98,13 @@ public class ElfStringTable : ElfSection
         _stream.CopyTo(writer.Stream);
     }
 
-    private ElfString Create(string? text)
-    {
-        // Same as empty string
-        if (string.IsNullOrEmpty(text)) return default;
-
-        if (!_mapStringToIndex.TryGetValue(text, out uint index))
-        {
-            index = CreateIndex(text);
-        }
-
-        return new(index);
-    }
-
     /// <summary>
     /// Adds a string to the table (or returns the offset of an existing copy) and
     /// returns its byte offset. Lets callers append entries such as a new
     /// <c>DT_NEEDED</c> library name whose dynamic entry stores a raw string offset.
     /// </summary>
+    /// <exception cref="ArgumentException">The string contains an embedded NUL.</exception>
+    /// <exception cref="InvalidOperationException">The expanded string table would exceed the in-memory limit.</exception>
     public uint GetOrCreateString(string text)
     {
         if (string.IsNullOrEmpty(text)) return 0;
@@ -140,7 +128,7 @@ public class ElfStringTable : ElfSection
                 return true;
             }
 
-            resolvedName = Create(text);
+            resolvedName = new ElfString(text, GetOrCreateString(text));
             return true;
         }
 
@@ -181,35 +169,53 @@ public class ElfStringTable : ElfSection
             return false;
         }
 
-        _stream.Position = index;
-        if (!_stream.TryReadStringUTF8NullTerminated(out text)) return false;
-        _mapIndexToString.Add(index, text);
-
-        // Don't try to override an existing mapping
-        if (!_mapStringToIndex.TryGetValue(text, out var existingIndex))
+        if (_stream is MemoryStream memory && memory.TryGetBuffer(out var buffer))
         {
-            _mapStringToIndex.Add(text, index);
+            var bytes = buffer.AsSpan((int)index);
+            var length = bytes.IndexOf((byte)0);
+            if (length < 0)
+            {
+                text = string.Empty;
+                return false;
+            }
+            text = Encoding.UTF8.GetString(bytes[..length]);
         }
+        else
+        {
+            _stream.Position = index;
+            if (!_stream.TryReadStringUTF8NullTerminated(out text)) return false;
+        }
+
+        _mapIndexToString.Add(index, text);
+        _mapStringToIndex.TryAdd(text, index);
 
         return true;
     }
 
     private uint CreateIndex(string text)
     {
-        uint index = (uint)_stream.Length;
-        _mapIndexToString.Add(index, text);
-        _mapStringToIndex.Add(text, index);
+        if (text.Contains('\0')) throw new ArgumentException("ELF strings cannot contain NUL.", nameof(text));
+        var index = Math.Max(1L, _stream.Length);
+        var length = Encoding.UTF8.GetByteCount(text);
+        if (index > Array.MaxLength - (long)length - 1)
+            throw new InvalidOperationException("The expanded ELF string table is too large to edit in memory.");
 
-        var reservedBytes = Encoding.UTF8.GetByteCount(text) + 1;
-        using var buffer = TempSpan<byte>.Create(reservedBytes, out var span);
-        Encoding.UTF8.GetEncoder().GetBytes(text, span, true);
-        span[reservedBytes - 1] = 0;
-        if (_stream.Position != index)
+        // Slices are fixed-size views of caller-owned data. Detach on the first append only.
+        if (_stream is not MemoryStream memory)
         {
-            _stream.Position = index;
+            memory = new MemoryStream((int)index + length + 1);
+            _stream.Position = 0;
+            _stream.CopyTo(memory);
+            if (memory.Length != _stream.Length) throw new EndOfStreamException("Incomplete ELF string table.");
+            _stream = memory;
         }
-        _stream.Write(span);
 
-        return index;
+        memory.SetLength(index + length + 1);
+        var span = memory.GetBuffer().AsSpan((int)index, length + 1);
+        Encoding.UTF8.GetBytes(text, span);
+        span[length] = 0;
+        _mapIndexToString.Add((uint)index, text);
+        _mapStringToIndex.Add(text, (uint)index);
+        return (uint)index;
     }
 }
