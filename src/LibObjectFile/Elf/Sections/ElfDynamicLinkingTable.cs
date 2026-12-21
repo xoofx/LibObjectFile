@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -45,7 +46,9 @@ namespace LibObjectFile.Elf
                 or ElfDynamicTag.RunPath
                 or ElfDynamicTag.Config
                 or ElfDynamicTag.DepAudit
-                or ElfDynamicTag.Audit => true,
+                or ElfDynamicTag.Audit
+                or ElfDynamicTag.Auxiliary
+                or ElfDynamicTag.Filter => true,
             _ => false,
         };
 
@@ -56,7 +59,7 @@ namespace LibObjectFile.Elf
         /// </summary>
         public bool TryGetString(ElfDynamic entry, out string value)
         {
-            if (IsStringValueTag(entry.TagType) && StringTable is { } stringTable)
+            if (entry.Tag is >= 0 and <= uint.MaxValue && entry.Value <= uint.MaxValue && IsStringValueTag(entry.TagType) && StringTable is { } stringTable)
             {
                 return stringTable.TryGetString((uint)entry.Value, out value);
             }
@@ -71,18 +74,49 @@ namespace LibObjectFile.Elf
         /// </summary>
         public IEnumerable<string> GetNeededLibraries()
         {
-            if (StringTable is not { } stringTable)
-            {
-                yield break;
-            }
-
             foreach (var entry in Entries)
             {
-                if (entry.TagType == ElfDynamicTag.Needed && stringTable.TryGetString((uint)entry.Value, out var name))
+                if (entry.Tag == ElfNative.DT_NULL) yield break;
+                if (entry.Tag == ElfNative.DT_NEEDED && TryGetString(entry, out var name))
                 {
                     yield return name;
                 }
             }
+        }
+
+        /// <summary>Tries to resolve DT_SONAME in the linked string table.</summary>
+        public bool TryGetSoname([NotNullWhen(true)] out string? soname) => TryGetName(ElfDynamicTag.SoName, out soname);
+
+        /// <summary>Tries to resolve DT_RPATH in the linked string table.</summary>
+        public bool TryGetRPath([NotNullWhen(true)] out string? rpath) => TryGetName(ElfDynamicTag.RPath, out rpath);
+
+        /// <summary>Tries to resolve DT_RUNPATH in the linked string table.</summary>
+        public bool TryGetRunPath([NotNullWhen(true)] out string? runpath) => TryGetName(ElfDynamicTag.RunPath, out runpath);
+
+        /// <summary>Tries to get DT_FLAGS, distinguishing zero from an absent entry.</summary>
+        public bool TryGetFlags(out ulong flags) => TryGetValue(ElfDynamicTag.Flags, out flags);
+
+        /// <summary>Tries to get DT_FLAGS_1, distinguishing zero from an absent entry.</summary>
+        public bool TryGetFlags1(out ulong flags1) => TryGetValue(ElfDynamicTag.Flags1, out flags1);
+
+        private bool TryGetName(ElfDynamicTag tag, [NotNullWhen(true)] out string? name)
+        {
+            name = null;
+            return TryGetValue(tag, out var value) && value <= uint.MaxValue &&
+                   StringTable is { } table && table.TryGetString((uint)value, out name);
+        }
+
+        private bool TryGetValue(ElfDynamicTag tag, out ulong value)
+        {
+            foreach (var entry in Entries)
+            {
+                if (entry.Tag == ElfNative.DT_NULL) break;
+                if (entry.Tag != (long)tag) continue;
+                value = entry.Value;
+                return true;
+            }
+            value = 0;
+            return false;
         }
 
         /// <summary>
@@ -98,12 +132,8 @@ namespace LibObjectFile.Elf
 
             var offset = stringTable.GetOrCreateString(libraryName);
 
-            int insertIndex = Entries.Count;
-            while (insertIndex > 0 && Entries[insertIndex - 1].TagType == ElfDynamicTag.Null)
-            {
-                insertIndex--;
-            }
-
+            int insertIndex = Entries.FindIndex(static entry => entry.Tag == ElfNative.DT_NULL);
+            if (insertIndex < 0) insertIndex = Entries.Count;
             Entries.Insert(insertIndex, new ElfDynamic { Tag = (long)ElfDynamicTag.Needed, Value = offset });
         }
 
@@ -128,6 +158,7 @@ namespace LibObjectFile.Elf
         /// Standalone counterpart to the full-file read path, mirroring <see cref="ElfFile.Read(Stream, ElfReaderOptions)"/>.
         /// </summary>
         /// <exception cref="InvalidOperationException">The section is not attached to an <see cref="ElfFile"/>.</exception>
+        /// <exception cref="InvalidDataException">The input is not a whole, representable number of dynamic entries.</exception>
         public void Read(Stream stream)
         {
             ArgumentNullException.ThrowIfNull(stream);
@@ -137,15 +168,13 @@ namespace LibObjectFile.Elf
             reader.Position = 0;
 
             var entrySize = _is32 ? Unsafe.SizeOf<ElfNative.Elf32_Dyn>() : Unsafe.SizeOf<ElfNative.Elf64_Dyn>();
-            var numberOfEntries = (int)((ulong)stream.Length / (ulong)entrySize);
+            if (stream.Length % entrySize != 0 || stream.Length / entrySize > Array.MaxLength)
+                throw new InvalidDataException("Invalid dynamic table size.");
+            var numberOfEntries = (int)(stream.Length / entrySize);
 
             Entries.Clear();
-            CollectionsMarshal.SetCount(Entries, numberOfEntries);
-
-            if (_is32)
-                Read32(reader, numberOfEntries);
-            else
-                Read64(reader, numberOfEntries);
+            Entries.EnsureCapacity(numberOfEntries);
+            ReadEntries(reader, Entries, _is32, numberOfEntries, stopAtNull: false);
         }
 
         protected override void UpdateLayoutCore(ElfVisitorContext context)
@@ -163,44 +192,55 @@ namespace LibObjectFile.Elf
             Entries.Clear();
 
             var numberOfEntries = (int)(base.Size / base.TableEntrySize);
-            var entries = Entries;
-            CollectionsMarshal.SetCount(entries, numberOfEntries);
-
-            if (_is32)
-                Read32(reader, numberOfEntries);
-            else
-                Read64(reader, numberOfEntries);
+            Entries.EnsureCapacity(numberOfEntries);
+            ReadEntries(reader, Entries, _is32, numberOfEntries, stopAtNull: false);
+            if (!Entries.Exists(static entry => entry.Tag == ElfNative.DT_NULL))
+                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidDynamicTable, "Missing DT_NULL in SHT_DYNAMIC.");
         }
 
-        private void Read32(ElfReader reader, int numberOfEntries)
+        internal static List<ElfDynamic>? ReadSegmentEntries(ElfReader reader, ElfSegment segment)
         {
-            using var batch = new BatchDataReader<ElfNative.Elf32_Dyn>(reader.Stream, numberOfEntries);
-            var span = CollectionsMarshal.AsSpan(Entries);
-            ref var entry = ref MemoryMarshal.GetReference(span);
-            while (batch.HasNext())
+            bool is32 = reader.File.FileClass == ElfFileClass.Is32;
+            var stride = (ulong)(is32 ? Unsafe.SizeOf<ElfNative.Elf32_Dyn>() : Unsafe.SizeOf<ElfNative.Elf64_Dyn>());
+            var count = segment.Size / stride;
+            if (count == 0 || count > (ulong)Array.MaxLength || segment.Size % stride != 0)
             {
-                ref var dyn = ref batch.Read();
-
-                entry.Tag = reader.Decode(dyn.d_tag);
-                entry.Value = reader.Decode(dyn.d_un.d_val);
-
-                entry = ref Unsafe.Add(ref entry, 1);
+                reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidDynamicTable, $"Invalid PT_DYNAMIC size {segment.Size} for {stride}-byte entries.");
+                return null;
             }
+
+            reader.Position = segment.Position;
+            var entries = new List<ElfDynamic>();
+            ReadEntries(reader, entries, is32, (int)count, stopAtNull: true);
+            if (entries[^1].Tag == ElfNative.DT_NULL) return entries;
+
+            reader.Diagnostics.Error(DiagnosticId.ELF_ERR_InvalidDynamicTable, "Missing DT_NULL in PT_DYNAMIC.");
+            return null;
         }
 
-        private void Read64(ElfReader reader, int numberOfEntries)
+        private static void ReadEntries(ElfReader reader, List<ElfDynamic> entries, bool is32, int count, bool stopAtNull)
         {
-            using var batch = new BatchDataReader<ElfNative.Elf64_Dyn>(reader.Stream, numberOfEntries);
-            var span = CollectionsMarshal.AsSpan(Entries);
-            ref var entry = ref MemoryMarshal.GetReference(span);
-            while (batch.HasNext())
+            if (is32)
             {
-                ref var dyn = ref batch.Read();
-
-                entry.Tag = reader.Decode(dyn.d_tag);
-                entry.Value = reader.Decode(dyn.d_un.d_val);
-
-                entry = ref Unsafe.Add(ref entry, 1);
+                using var batch = new BatchDataReader<ElfNative.Elf32_Dyn>(reader.Stream, count);
+                while (batch.HasNext())
+                {
+                    ref var raw = ref batch.Read();
+                    var entry = new ElfDynamic { Tag = reader.Decode(raw.d_tag), Value = reader.Decode(raw.d_un.d_val) };
+                    entries.Add(entry);
+                    if (stopAtNull && entry.Tag == ElfNative.DT_NULL) break;
+                }
+            }
+            else
+            {
+                using var batch = new BatchDataReader<ElfNative.Elf64_Dyn>(reader.Stream, count);
+                while (batch.HasNext())
+                {
+                    ref var raw = ref batch.Read();
+                    var entry = new ElfDynamic { Tag = reader.Decode(raw.d_tag), Value = reader.Decode(raw.d_un.d_val) };
+                    entries.Add(entry);
+                    if (stopAtNull && entry.Tag == ElfNative.DT_NULL) break;
+                }
             }
         }
 

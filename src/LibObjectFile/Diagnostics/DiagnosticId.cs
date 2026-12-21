@@ -85,6 +85,12 @@ public enum DiagnosticId
     ELF_ERR_InvalidSectionHeaderSize = 170,
     /// <summary>A range extends outside the input stream.</summary>
     ELF_ERR_InvalidFileRange = 171,
+    /// <summary>Invalid dynamic linking information.</summary>
+    ELF_ERR_InvalidDynamicTable = 172,
+    /// <summary>Invalid program interpreter.</summary>
+    ELF_ERR_InvalidInterpreter = 173,
+    /// <summary>Cannot lay out or write an inspection-only image.</summary>
+    ELF_ERR_MetadataOnly = 174,
     
     AR_ERR_InvalidMagicLength = 1000,
     AR_ERR_MagicNotFound = 1001,

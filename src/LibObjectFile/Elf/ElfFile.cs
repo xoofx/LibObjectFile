@@ -258,9 +258,17 @@ public sealed partial class ElfFile : ElfObject, IEnumerable<ElfContent>
         Verify(context);
     }
 
+    private bool RequireFullContent(DiagnosticBag diagnostics)
+    {
+        if (ReadMode == ElfReadMode.Full) return true;
+        diagnostics.Error(DiagnosticId.ELF_ERR_MetadataOnly, "A metadata-only ELF image cannot be laid out or written. Read again in full mode.");
+        return false;
+    }
+
     public override void Verify(ElfVisitorContext context)
     {
         var diagnostics = context.Diagnostics;
+        if (!RequireFullContent(diagnostics)) return;
 
         if (FileClass == ElfFileClass.None)
         {
@@ -308,6 +316,7 @@ public sealed partial class ElfFile : ElfObject, IEnumerable<ElfContent>
     {
         if (diagnostics == null) throw new ArgumentNullException(nameof(diagnostics));
 
+        if (!RequireFullContent(diagnostics)) return;
         Size = 0;
 
         var context = new ElfVisitorContext(this, diagnostics);
@@ -488,6 +497,24 @@ public sealed partial class ElfFile : ElfObject, IEnumerable<ElfContent>
         encoding = (ElfEncoding)ident[EI_DATA];
         return true;
     }
+
+    /// <summary>The mode used to read this file. Only full images are writable.</summary>
+    public ElfReadMode ReadMode { get; private set; }
+
+    /// <summary>Reads an ELF image from memory without copying array-backed input.</summary>
+    /// <exception cref="ObjectFileException">The image is invalid.</exception>
+    public static ElfFile Read(ReadOnlyMemory<byte> data, ElfReaderOptions? options = null)
+        => Read(OpenMemory(data), options);
+
+    /// <summary>Tries to read an ELF image from memory without copying array-backed input.</summary>
+    public static bool TryRead(ReadOnlyMemory<byte> data, [NotNullWhen(true)] out ElfFile? objectFile,
+        [NotNullWhen(false)] out DiagnosticBag? diagnostics, ElfReaderOptions? options = null)
+        => TryRead(OpenMemory(data), out objectFile, out diagnostics, options);
+
+    private static MemoryStream OpenMemory(ReadOnlyMemory<byte> data)
+        => MemoryMarshal.TryGetArray(data, out var array) && array.Array is not null
+            ? new MemoryStream(array.Array, array.Offset, array.Count, writable: false)
+            : new MemoryStream(data.ToArray(), writable: false);
 
     /// <summary>
     /// Reads an <see cref="ElfFile"/> from the specified stream.

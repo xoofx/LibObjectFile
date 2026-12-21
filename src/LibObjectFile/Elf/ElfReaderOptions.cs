@@ -12,8 +12,13 @@ namespace LibObjectFile.Elf;
 public class ElfReaderOptions
 {
     /// <summary>
-    /// Gets or sets a boolean indicating if the stream can be used in read-only mode, or <c>false</c> the resulting
-    /// <see cref="ElfFile"/> will be modified.
+    /// Selects full editing (default) or read-only metadata inspection.
+    /// </summary>
+    public ElfReadMode ReadMode { get; set; }
+
+    /// <summary>
+    /// Keep stream-backed section data as slices of the input instead of copying it.
+    /// Keep the input open while accessing those sections. Loader snapshots do not require it.
     /// </summary>
     public bool UseSubStream { get; set; }
 

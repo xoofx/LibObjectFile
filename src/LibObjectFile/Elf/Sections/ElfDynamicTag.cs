@@ -350,6 +350,16 @@ namespace LibObjectFile.Elf
         VerNeedNum = ElfNative.DT_VERNEEDNUM,
 
         /// <summary>
+        /// Auxiliary shared object name.
+        /// </summary>
+        Auxiliary = ElfNative.DT_AUXILIARY,
+
+        /// <summary>
+        /// Shared object name used for filtering.
+        /// </summary>
+        Filter = ElfNative.DT_FILTER,
+
+        /// <summary>
         /// Start of environment specific tags.
         /// </summary>
         LoOs         = ElfNative.DT_LOOS,

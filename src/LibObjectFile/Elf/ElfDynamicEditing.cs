@@ -30,12 +30,13 @@ public static class ElfDynamicEditing
     /// section keeps its byte offset. The vacated space is backfilled so no existing reference shifts.
     /// </summary>
     /// <exception cref="InvalidOperationException">
-    /// The file is not dynamically linked, or has no <c>PT_NOTE</c> segment to repurpose as the new <c>PT_LOAD</c>.
+    /// The file was read in metadata mode, is not dynamically linked, or has no <c>PT_NOTE</c> segment to repurpose as the new <c>PT_LOAD</c>.
     /// </exception>
     public static void AddNeededLibrary(this ElfFile elf, string libraryName)
     {
         ArgumentNullException.ThrowIfNull(elf);
         ArgumentException.ThrowIfNullOrEmpty(libraryName);
+        if (elf.ReadMode != ElfReadMode.Full) throw new InvalidOperationException("Editing requires a full ELF read.");
 
         var dynamicSection = elf.Sections.OfType<ElfDynamicLinkingTable>().FirstOrDefault()
             ?? throw new InvalidOperationException("The ELF file has no dynamic section (.dynamic); it is not dynamically linked.");

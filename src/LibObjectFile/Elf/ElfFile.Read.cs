@@ -11,6 +11,7 @@ partial class ElfFile
 {
     public override void Read(ElfReader reader)
     {
+        ReadMode = reader.Options.ReadMode;
         Content[0].Read(reader);
         if (reader.Diagnostics.HasErrors) return;
         Layout.TotalSize = reader.Length;
@@ -43,6 +44,40 @@ partial class ElfFile
         }
 
         VerifyAndFixProgramHeadersAndSections(reader);
+    }
+
+    private void SelectMetadataSections()
+    {
+        bool hasDynamicSegment = false;
+        foreach (var segment in Segments)
+        {
+            if (segment.Type == ElfSegmentTypeCore.Dynamic) hasDynamicSegment = true;
+        }
+
+        foreach (var section in Sections)
+        {
+            section.IsContentSkipped = section.HasContent && section != SectionHeaderStringTable;
+        }
+
+        foreach (var section in Sections)
+        {
+            if ((section is ElfDynamicLinkingTable && !hasDynamicSegment) ||
+                (ReadMode == ElfReadMode.MetadataAndDynamicSymbols && section.Type == ElfSectionType.DynamicLinkerSymbolTable))
+            {
+                section.IsContentSkipped = false;
+                if (section.Link.Section is ElfStringTable strings) strings.IsContentSkipped = false;
+            }
+            else if (ReadMode == ElfReadMode.MetadataAndDynamicSymbols && section is ElfSymbolTableSectionHeaderIndices &&
+                     section.Link.Section?.Type == ElfSectionType.DynamicLinkerSymbolTable)
+            {
+                section.IsContentSkipped = false;
+            }
+            else if (section is ElfSymbolTable symbols)
+            {
+                // Constructors seed a null symbol for editing, not for unparsed tables.
+                symbols.Entries.Clear();
+            }
+        }
     }
 
     private void VerifyAndFixProgramHeadersAndSections(ElfReader reader)
@@ -130,7 +165,13 @@ partial class ElfFile
             }
 
             if (reader.Diagnostics.HasErrors) return;
-            if (section != SectionHeaderStringTable && section.HasContent)
+        }
+
+        if (ReadMode != ElfReadMode.Full) SelectMetadataSections();
+
+        foreach (var section in Sections)
+        {
+            if (section != SectionHeaderStringTable && section.HasContent && !section.IsContentSkipped)
             {
                 section.Read(reader);
                 if (reader.Diagnostics.HasErrors) return;
@@ -141,17 +182,20 @@ partial class ElfFile
         // when the companion section follows its symbol table on disk.
         foreach (var section in Sections)
         {
-            if (section is not ElfSymbolTableSectionHeaderIndices) continue;
+            if (section is not ElfSymbolTableSectionHeaderIndices || section.IsContentSkipped) continue;
             section.AfterReadInternal(reader);
             if (reader.Diagnostics.HasErrors) return;
         }
 
         foreach (var section in Sections)
         {
-            if (section is ElfSymbolTableSectionHeaderIndices) continue;
+            if (section.IsContentSkipped || section is ElfSymbolTableSectionHeaderIndices) continue;
             section.AfterReadInternal(reader);
             if (reader.Diagnostics.HasErrors) return;
         }
+
+        ReadLoaderInfo(reader);
+        if (reader.Diagnostics.HasErrors || ReadMode != ElfReadMode.Full) return;
 
         // Create missing content
         ulong currentPosition = 0;

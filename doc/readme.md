@@ -27,6 +27,31 @@ ElfFile elf = ElfFile.Read(inputStream);
 
 Use `ElfFile.TryRead(inputStream, out var elf, out var diagnostics)` to check the result without throwing an `ObjectFileException`. Discard any partial result on failure. The reader checks identification and version fields, file-backed ranges, table strides, links and note sizes before using them. It handles extended section counts, `SHN_XINDEX` and `PN_XNUM` via section zero. Nonempty string tables must start and end with NUL; `ElfStringTable.TryGetString` never reads beyond the table. A successful read does not guarantee that the image is executable.
 
+### ELF loader metadata
+
+To inspect an executable or shared library without loading its code, relocations, notes or debug symbols:
+
+```csharp
+var options = new ElfReaderOptions { ReadMode = ElfReadMode.MetadataOnly };
+var elf = ElfFile.Read(inputStream, options);
+if (elf.TryGetInterpreter(out var path)) Console.WriteLine(path);
+if (elf.DynamicInfo is { } info)
+{
+    Console.WriteLine(info.Soname);
+    foreach (var library in info.NeededLibraries) Console.WriteLine(library);
+}
+foreach (var segment in elf.Segments)
+{
+    if (segment.Type == ElfSegmentType.GnuStack)
+        Console.WriteLine((ElfSegmentFlagsCore)segment.Flags.Value);
+}
+```
+
+- `Interpreter` and `DynamicInfo` are snapshots, independent of the input stream. Missing fields are null. `NeededLibraries` preserves order and repetitions. `RPath` and `RunPath` are not expanded. `Flags` and `Flags1` distinguish an absent tag from zero.
+- The reader uses `PT_DYNAMIC` through the first `DT_NULL`, even if sections are missing or disagree. It maps the entire `DT_STRTAB`/`DT_STRSZ` range with `TryMapVirtualAddressToFileOffset`, which requires file-backed bytes in one `PT_LOAD`, not zero-fill memory. If no dynamic segment exists, the reader uses `SHT_DYNAMIC` and its linked string table. Duplicate dynamic segments, unresolved dynamic strings and invalid interpreter paths produce errors.
+- Both metadata modes retain section headers and names. Check `IsContentSkipped` before using a section body. `ElfReadMode.MetadataAndDynamicSymbols` also decodes `SHT_DYNSYM` and its supporting tables when present. It does not reconstruct symbols from a sectionless image. Skipped bodies are not validated, segment content ranges are not built, and writing or recomputing layout is rejected.
+- The default `ElfReadMode.Full` supports editing. Use the editable `ElfDynamicLinkingTable` for current section values and re-read after writing for a fresh loader snapshot. With `UseSubStream = true`, keep the input open for stream-backed sections. The `ReadOnlyMemory<byte>` overloads wrap array-backed inputs without an initial copy; other memory is copied.
+
 ### ELF Writing
 
 You can create an ELF object in memory and save it to the disk:

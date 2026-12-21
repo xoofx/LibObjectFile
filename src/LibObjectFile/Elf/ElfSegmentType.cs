@@ -21,6 +21,21 @@ public readonly struct ElfSegmentType : IEquatable<ElfSegmentType>
         Value = (uint)value;
     }
         
+    /// <summary>GNU exception frame header (PT_GNU_EH_FRAME).</summary>
+    public static ElfSegmentType GnuEhFrame => new(ElfNative.PT_GNU_EH_FRAME);
+
+    /// <summary>GNU stack permission request (PT_GNU_STACK).</summary>
+    public static ElfSegmentType GnuStack => new(ElfNative.PT_GNU_STACK);
+
+    /// <summary>Memory made read-only after relocation (PT_GNU_RELRO).</summary>
+    public static ElfSegmentType GnuRelRo => new(ElfNative.PT_GNU_RELRO);
+
+    /// <summary>GNU property notes (PT_GNU_PROPERTY).</summary>
+    public static ElfSegmentType GnuProperty => new(ElfNative.PT_GNU_PROPERTY);
+
+    /// <summary>GNU SFrame unwinding data (PT_GNU_SFRAME).</summary>
+    public static ElfSegmentType GnuSFrame => new(ElfNative.PT_GNU_SFRAME);
+
     public readonly uint Value;
 
     public bool Equals(ElfSegmentType other)
@@ -50,6 +65,7 @@ public readonly struct ElfSegmentType : IEquatable<ElfSegmentType>
 
     public override string ToString()
     {
+        if (Value is >= ElfNative.PT_GNU_EH_FRAME and <= ElfNative.PT_GNU_SFRAME) return ElfPrinter.GetElfSegmentType(this);
         return Value < ElfNative.PT_NUM ? $"SegmentType {((ElfSegmentTypeCore) Value)}" : $"SegmentType 0x{Value:X8}";
     }
         

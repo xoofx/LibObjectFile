@@ -41,6 +41,8 @@ public class ElfDynamicEditingTests : ElfTestBase
         var roundTrip = ElfFile.Read(new MemoryStream(fileBytes));
 
         var needed = ResolveNeededViaProgramHeaders(roundTrip, fileBytes);
+        Assert.IsNotNull(roundTrip.DynamicInfo);
+        CollectionAssert.AreEqual(needed, roundTrip.DynamicInfo.NeededLibraries.ToArray());
 
         CollectionAssert.IsSubsetOf(originalNeeded, needed, "existing dependencies must be preserved");
         CollectionAssert.Contains(needed, "libinject.so", "the injected dependency must be resolvable via DT_STRTAB");

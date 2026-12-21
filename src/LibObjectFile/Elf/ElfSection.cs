@@ -26,6 +26,9 @@ public abstract class ElfSection : ElfContent
     /// </summary>
     public ElfSectionType Type { get; }
 
+    /// <summary>True when a metadata read retained the header but skipped the section body.</summary>
+    public bool IsContentSkipped { get; internal set; }
+
     /// <summary>
     /// Gets or sets the <see cref="ElfSectionFlags"/> of this section.
     /// </summary>

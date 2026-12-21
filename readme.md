@@ -51,8 +51,9 @@ elf.Write(outStream);
     - Relocation Table: supported I386, X86_64, ARM and AARCH64 relocations (others can be exposed by adding some mappings)
     - Note Table
     - Dynamic Linking Table (`SHT_DYNAMIC`)
-    - Other sections fallback to `ElfCustomSection`
+    - Other sections fall back to `ElfStreamSection`
   - Program headers with or without sections, extended header counts and section indices
+  - [Metadata-only inspection](doc/readme.md#elf-loader-metadata) from streams or memory: interpreter, dependencies, SONAME, RPATH/RUNPATH, flags, GNU segments and optional dynamic symbols
   - `ElfFile.AddNeededLibrary` injects a `DT_NEEDED` dependency into an existing image without moving any section (address-preserving, `patchelf`-style)
   - Print with `readelf` similar output
 - Good support for the **Mach-O file format**:

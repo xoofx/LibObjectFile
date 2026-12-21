@@ -14,6 +14,7 @@ partial class ElfFile
 {
     public override void Write(ElfWriter writer)
     {
+        if (!RequireFullContent(writer.Diagnostics)) return;
         writer.Position = 0;
         var contentList = Content.UnsafeList;
 

@@ -3,6 +3,7 @@
 // See the license.txt file in the project root for more information.
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 
@@ -174,10 +175,10 @@ public static class ElfPrinter
 
         foreach (var section in elf.Sections)
         {
-            if (section.Type == ElfSectionType.Relocation || section.Type == ElfSectionType.RelocationAddends)
+            if (section is ElfRelocationTable relocTable)
             {
                 hasRelocations = true;
-                var relocTable = (ElfRelocationTable) section;
+                if (section.IsContentSkipped) continue;
 
                 writer.WriteLine();
                 writer.WriteLine($"Relocation section {(elf.SectionHeaderStringTable == null ? "0" : $"'{section.Name}'")} at offset 0x{section.Position:x} contains {relocTable.Entries.Count} {(relocTable.Entries.Count > 1 ? "entries" : "entry")}:");
@@ -275,7 +276,7 @@ public static class ElfPrinter
 
         foreach (var section in elf.Sections)
         {
-            if (!(section is ElfSymbolTable symbolTable)) continue;
+            if (section is not ElfSymbolTable symbolTable || section.IsContentSkipped) continue;
 
             writer.WriteLine();
             writer.WriteLine(symbolTable.Entries.Count <= 1
@@ -322,7 +323,7 @@ public static class ElfPrinter
 
         foreach (var section in elf.Sections)
         {
-            if (!(section is ElfNoteTable noteTable)) continue;
+            if (section is not ElfNoteTable noteTable || section.IsContentSkipped) continue;
 
             writer.WriteLine();
             writer.WriteLine($"Displaying notes found in: {noteTable.Name}");
@@ -546,7 +547,7 @@ public static class ElfPrinter
 
         foreach (var section in elf.Sections)
         {
-            if (section is not ElfDynamicLinkingTable dynamic) continue;
+            if (section is not ElfDynamicLinkingTable dynamic || section.IsContentSkipped) continue;
             foundDynamic = true;
 
             // readelf lists entries up to and including the first DT_NULL terminator, ignoring any
@@ -554,41 +555,55 @@ public static class ElfPrinter
             int count = dynamic.Entries.Count;
             for (int i = 0; i < dynamic.Entries.Count; i++)
             {
-                if (dynamic.Entries[i].TagType == ElfDynamicTag.Null)
+                if (dynamic.Entries[i].Tag == ElfNative.DT_NULL)
                 {
                     count = i + 1;
                     break;
                 }
             }
 
-            writer.WriteLine();
-            writer.WriteLine(count == 1
-                ? $"Dynamic section at offset 0x{dynamic.Position:x} contains {count} entry:"
-                : $"Dynamic section at offset 0x{dynamic.Position:x} contains {count} entries:");
-            writer.WriteLine("  Tag        Type                         Name/Value");
-
-            for (int i = 0; i < count; i++)
-            {
-                var entry = dynamic.Entries[i];
-                var tagHex = is32 ? $"0x{(uint)entry.Tag:x8}" : $"0x{(ulong)entry.Tag:x16}";
-                var typeField = $" ({GetElfDynamicTagName(entry.Tag)})";
-                writer.WriteLine($" {tagHex}{typeField,-22}{GetElfDynamicValue(dynamic, entry)}");
-            }
+            PrintTable(dynamic.Position, dynamic.Entries, count, dynamic);
         }
 
         if (!foundDynamic)
         {
+            if (elf.DynamicInfo is { } info)
+            {
+                PrintTable(info.Position, info.Entries, info.Entries.Count, null);
+                return;
+            }
+
             writer.WriteLine();
             writer.WriteLine("There is no dynamic section in this file.");
         }
+
+        void PrintTable(ulong position, IReadOnlyList<ElfDynamic> entries, int count, ElfDynamicLinkingTable? section)
+        {
+            writer.WriteLine();
+            writer.WriteLine(count == 1
+                ? $"Dynamic section at offset 0x{position:x} contains {count} entry:"
+                : $"Dynamic section at offset 0x{position:x} contains {count} entries:");
+            writer.WriteLine("  Tag        Type                         Name/Value");
+
+            for (int i = 0; i < count; i++)
+            {
+                var entry = entries[i];
+                var tagHex = is32 ? $"0x{(uint)entry.Tag:x8}" : $"0x{(ulong)entry.Tag:x16}";
+                var typeField = $" ({GetElfDynamicTagName(entry.Tag)})";
+                string? name = null;
+                bool resolved = section is not null ? section.TryGetString(entry, out name) : elf.DynamicInfo?.TryGetString(entry, out name) == true;
+                writer.WriteLine($" {tagHex}{typeField,-22}{GetElfDynamicValue(entry, resolved ? name : null)}");
+            }
+        }
     }
 
-    private static string GetElfDynamicValue(ElfDynamicLinkingTable dynamic, ElfDynamic entry)
+    private static string GetElfDynamicValue(ElfDynamic entry, string? name)
     {
+        if (entry.Tag is < 0 or > uint.MaxValue) return $"0x{entry.Value:x}";
         var tag = entry.TagType;
         var value = entry.Value;
 
-        if (ElfDynamicLinkingTable.IsStringValueTag(tag) && dynamic.TryGetString(entry, out var name))
+        if (name is not null)
         {
             return tag switch
             {
@@ -599,6 +614,8 @@ public static class ElfPrinter
                 ElfDynamicTag.Config => $"Configuration file: [{name}]",
                 ElfDynamicTag.DepAudit => $"Dependency audit library: [{name}]",
                 ElfDynamicTag.Audit => $"Audit library: [{name}]",
+                ElfDynamicTag.Auxiliary => $"Auxiliary library: [{name}]",
+                ElfDynamicTag.Filter => $"Filter library: [{name}]",
                 _ => $"0x{value:x}",
             };
         }
@@ -710,6 +727,7 @@ public static class ElfPrinter
 
     private static string GetElfDynamicTagName(long tag)
     {
+        if (tag is < 0 or > uint.MaxValue) return $"<unknown>: 0x{tag:x}";
         switch ((ElfDynamicTag)tag)
         {
             case ElfDynamicTag.Null: return "NULL";
@@ -769,6 +787,8 @@ public static class ElfPrinter
             case ElfDynamicTag.Config: return "CONFIG";
             case ElfDynamicTag.DepAudit: return "DEPAUDIT";
             case ElfDynamicTag.Audit: return "AUDIT";
+            case ElfDynamicTag.Auxiliary: return "AUXILIARY";
+            case ElfDynamicTag.Filter: return "FILTER";
             case ElfDynamicTag.PltPad: return "PLTPAD";
             case ElfDynamicTag.MoveTab: return "MOVETAB";
             case ElfDynamicTag.SymInfo: return "SYMINFO";
@@ -814,6 +834,8 @@ public static class ElfPrinter
             ElfNative.PT_GNU_EH_FRAME => "GNU_EH_FRAME",
             ElfNative.PT_GNU_STACK => "GNU_STACK",
             ElfNative.PT_GNU_RELRO => "GNU_RELRO",
+            ElfNative.PT_GNU_PROPERTY => "GNU_PROPERTY",
+            ElfNative.PT_GNU_SFRAME => "GNU_SFRAME",
             _ => $"<unknown>: {segmentType.Value:x}"
         };
     }

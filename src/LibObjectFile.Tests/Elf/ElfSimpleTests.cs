@@ -479,6 +479,9 @@ public class ElfSimpleTests : ElfTestBase
         var roundTrip = ElfFile.Read(memoryStream);
         var roundTripDynamic = roundTrip.Sections.OfType<ElfDynamicLinkingTable>().Single();
         Assert.AreEqual(dynamic.Entries.Count, roundTripDynamic.Entries.Count);
+        Assert.IsNotNull(roundTrip.DynamicInfo);
+        CollectionAssert.AreEqual(new[] { "libc.so.6", "libm.so.6" }, roundTrip.DynamicInfo.NeededLibraries.ToArray());
+        Assert.AreEqual(0x08000001UL, roundTrip.DynamicInfo.Flags1);
         CollectionAssert.AreEqual(new[] { "libc.so.6", "libm.so.6" }, roundTripDynamic.GetNeededLibraries().ToList());
     }
 
