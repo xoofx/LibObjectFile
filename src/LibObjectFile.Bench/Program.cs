@@ -12,6 +12,12 @@ internal class Program
 {
     static void Main(string[] args)
     {
+        if (args is ["--elf-metadata", var fileName])
+        {
+            MeasureMetadata(fileName);
+            return;
+        }
+
         //Console.WriteLine($"Press enter to start benchmarking - pid: {Process.GetCurrentProcess().Id}");
         //Console.ReadLine();
 
@@ -63,6 +69,27 @@ internal class Program
         Console.WriteLine($"{clock.Elapsed.TotalMilliseconds}ms");
     }
     
+    private static void MeasureMetadata(string fileName)
+    {
+        // Keep disk, network and first-use costs out of the measured loop.
+        var data = File.ReadAllBytes(fileName);
+        var options = new ElfReaderOptions { ReadMode = ElfReadMode.MetadataOnly };
+        var file = ElfFile.Read(data, options);
+        var relocationCount = file.Sections.OfType<ElfRelocationTable>()
+            .Sum(table => (long)(table.Size / table.TableEntrySize));
+        const int iterations = 100;
+        var start = Stopwatch.GetTimestamp();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < iterations; i++)
+        {
+            file = ElfFile.Read(data, options);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        var elapsed = Stopwatch.GetElapsedTime(start);
+        Console.WriteLine($"{fileName}: {data.Length:N0} bytes, {relocationCount:N0} relocations, {file.DynamicInfo?.NeededLibraries.Count ?? 0} dependencies");
+        Console.WriteLine($"Metadata only: {elapsed.TotalMilliseconds / iterations:F3} ms, {allocated / iterations:N0} allocated bytes per read ({iterations} iterations)");
+    }
+
     public static IEnumerable<object[]> GetLinuxBins()
     {
         var wslDirectory = @"\\wsl$\Ubuntu\usr\bin";

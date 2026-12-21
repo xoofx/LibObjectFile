@@ -52,6 +52,8 @@ foreach (var segment in elf.Segments)
 - Both metadata modes retain section headers and names. Check `IsContentSkipped` before using a section body. `ElfReadMode.MetadataAndDynamicSymbols` also decodes `SHT_DYNSYM` and its supporting tables when present. It does not reconstruct symbols from a sectionless image. Skipped bodies are not validated, segment content ranges are not built, and writing or recomputing layout is rejected.
 - The default `ElfReadMode.Full` supports editing. Use the editable `ElfDynamicLinkingTable` for current section values and re-read after writing for a fresh loader snapshot. With `UseSubStream = true`, keep the input open for stream-backed sections. The `ReadOnlyMemory<byte>` overloads wrap array-backed inputs without an initial copy; other memory is copied.
 
+For an independent comparison, set `LIBOBJECTFILE_LLVM_READELF` to an LLVM executable that supports JSON output and optionally set `LIBOBJECTFILE_ELF_CORPUS` to a directory of local binaries. From `src`, run `dotnet test LibObjectFile.Tests -c Release --filter FullyQualifiedName~CompareWithLlvmReadElf`. The test checks program headers, dynamic entries, libraries and byte-for-byte round trips. To measure warm in-memory reads, run `dotnet run -c Release --project LibObjectFile.Bench -- --elf-metadata <path-to-library>`.
+
 ### ELF Writing
 
 You can create an ELF object in memory and save it to the disk:
